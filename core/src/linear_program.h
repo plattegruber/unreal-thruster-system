@@ -14,8 +14,9 @@
 
 namespace jetselect::detail {
 
-// One column for each in a Layout and one for the unknown scale in ray queries.
-inline constexpr std::size_t max_columns = max_ways + 1;
+// One column for each in a Layout, and for ray queries one for the unknown scale and twelve more
+// for directions next to the one in question.
+inline constexpr std::size_t max_columns = max_ways + 13;
 
 struct LinearProgram {
     std::size_t count = 0;
@@ -23,6 +24,9 @@ struct LinearProgram {
     std::array<double, max_columns> cost{};
     std::array<double, max_columns> upper{};  // may be infinite
     Vec6 target{};
+    // Effects smaller than this, next to the largest one on the same row, may be ignored. Two
+    // rows that only rounding error connects make for a basis that cannot be inverted.
+    double negligible = 1e-9;
 };
 
 struct LinearResult {

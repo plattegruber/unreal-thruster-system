@@ -16,7 +16,7 @@ double largest_entry(const Vec6& v) {
 // The layout with one half of every wrench blanked out.
 Layout only_half(const Layout& layout, std::size_t first) {
     Layout half = layout;
-    half.dropped_count = 0;
+    half.dropped_count = half.one_way_count = 0;
     for (std::size_t i = 0; i < half.count; ++i) {
         for (std::size_t r = 0; r < 6; ++r) {
             if (r < first || r >= first + 3) half.column[i][r] = 0;
@@ -93,6 +93,9 @@ double first_share(const Layout& layout, std::size_t i) {
 }
 
 // Largest s with A x = committed + s * direction. Rows not in play must be zero throughout.
+//
+// If that is next to nothing, directions a millionth to any side will do as well. A ship without
+// a thruster to spare can go exactly one way, which rounding error would have it miss.
 double solve_ray(const Layout& layout, LinearProgram& lp, const Vec6& committed, Vec6 direction,
                  Caps* use) {
     // Measure the direction in units of what each row can do at most, so that s is of order
@@ -109,13 +112,36 @@ double solve_ray(const Layout& layout, LinearProgram& lp, const Vec6& committed,
         }
     }
     const bool hopeless = size == infinity;
-    const std::size_t scale = lp.count++;
+    const std::size_t thrusters = lp.count, scale = lp.count++;
     lp.target = committed;
+    lp.negligible = 1e-7;
     lp.upper[scale] = hopeless ? 0 : infinity;
     lp.cost[scale] = -1;
     lp.column[scale] = {};
     if (!hopeless) {
-        for (std::size_t r = 0; r < 6; ++r) lp.column[scale][r] = -direction[r] / size;
+        const double length = std::sqrt(dot6(direction, direction)) / size;
+        const double tilt = 1e-6 * length;
+        for (std::size_t r = 0; r < 6; ++r) {
+            const double entry = -direction[r] / size;
+            lp.column[scale][r] = std::abs(entry) > tilt ? entry : 0;
+        }
+        // Thrusters that would add less than a ten-millionth of their thrust stay off.
+        Vec6 in_play{};
+        for (std::size_t i = 0; i < thrusters; ++i) {
+            const Vec6& a = lp.column[i];
+            lp.cost[i] = lp.upper[i] > 0 ? 1e-7 / length * std::sqrt(dot6(a, a)) : 0;
+            for (std::size_t r = 0; r < 6; ++r) in_play[r] += std::abs(a[r]);
+        }
+        for (std::size_t r = 0; r < 6; ++r) {
+            for (const double side : {1.0, -1.0}) {
+                if (!(in_play[r] > 0)) continue;
+                const std::size_t i = lp.count++;
+                lp.column[i] = lp.column[scale];
+                lp.column[i][r] += side * tilt;
+                lp.upper[i] = infinity;
+                lp.cost[i] = -0.999;
+            }
+        }
     }
 
     LinearResult found;
@@ -126,16 +152,28 @@ double solve_ray(const Layout& layout, LinearProgram& lp, const Vec6& committed,
         first.target = {};
         for (std::size_t r = 0; r < 6; ++r) first.column[scale][r] = -committed[r];
         first.upper[scale] = 1;
+        first.count = scale + 1;
         solve_shared(layout, first, found);
         if (!found.feasible || found.x[scale] < 1 - 1e-9) return -1;
         share_out(layout, found, true, lp);
         solve_shared(layout, lp, found);
     }
     if (!found.feasible) return -1;
-    if (use) {
-        for (std::size_t i = 0; i < scale; ++i) (*use)[i] = found.x[i];
+    double s = 0;
+    for (std::size_t i = scale; i < lp.count; ++i) s += found.x[i];
+    if (s > found.x[scale]) {
+        LinearProgram straight = lp;
+        straight.count = scale + 1;
+        LinearResult exact;
+        solve_shared(layout, straight, exact);
+        if (exact.feasible && exact.x[scale] > 0.5 * s) {
+            found = exact;
+            s = exact.x[scale];
+        }
     }
-    const double s = found.x[scale];
+    if (use) {
+        for (std::size_t i = 0; i < thrusters; ++i) (*use)[i] = found.x[i];
+    }
     return s > 1e-9 ? s / size : 0;
 }
 
@@ -190,27 +228,11 @@ Caps equal_caps(const Layout& layout) {
     return caps;
 }
 
-// A thruster helps with pushing both ways only if the others can cancel it, so this is the
-// rank of those that take part in some combination adding up to nothing.
-int controllable_directions(const Layout& layout, const Caps& caps, Mat6& basis, int enough) {
-    std::array<bool, max_ways> cancels{};
+int controllable_directions(const Layout& layout, Mat6& basis) {
     basis = {};
     int rank = 0;
-    for (std::size_t i = 0; i < layout.count && rank < enough; ++i) {
-        if (cancels[i] || caps[i] <= 0) continue;
-        Caps others = caps;
-        others[i] = 0;
-        Vec6 opposite = layout.column[i];
-        for (double& entry : opposite) entry = -entry;
-        Caps use{};
-        if (!(attainable_scale(layout, others, Vec6{}, opposite, &use) > 0)) continue;
-        cancels[i] = true;
-        extend_basis(basis, rank, layout.column[i]);
-        for (std::size_t j = 0; j < layout.count; ++j) {
-            if (use[j] <= 1e-9 || cancels[j]) continue;
-            cancels[j] = true;
-            extend_basis(basis, rank, layout.column[j]);
-        }
+    for (std::size_t i = 0; i < layout.count; ++i) {
+        if (layout.balanced[i]) extend_basis(basis, rank, layout.column[i]);
     }
     return rank;
 }
@@ -219,9 +241,15 @@ namespace {
 
 // `first` is the first row of the half in question.
 Reach reach_of_half(const Layout& layout, std::size_t first, Rest rest) {
-    const Layout half = rest == Rest::Free ? only_half(layout, first) : layout;
     Mat6 basis{};
-    int rank = controllable_directions(half, equal_caps(half), basis);
+    int rank = 0;
+    if (rest == Rest::Free) {
+        Layout half = only_half(layout, first);
+        find_balanced(half);
+        rank = controllable_directions(half, basis);
+    } else {
+        rank = controllable_directions(layout, basis);
+    }
 
     // Complete the basis. A pure force or torque is within reach if it is square to every
     // direction that is not, and of those only this half matters.
@@ -268,7 +296,10 @@ Reach force_reach(const Layout& layout) {
 Vec3 strongest_push(const Layout& layout, Vec3 way, Vec3 torque) {
     LinearProgram lp;
     lp.count = layout.count;
-    const Vec6 held = layout.to_scaled({.force = {}, .torque = torque});
+    // A trace of torque that the ship has no control over must not stand in the way.
+    Vec6 held = layout.to_scaled({.force = {}, .torque = torque});
+    Vec6 possible = held;
+    if (remove_dropped(layout, possible) <= 1e-6 * larger(1, largest_entry(held))) held = possible;
     for (std::size_t r = torque_rows; r < 6; ++r) lp.target[r] = held[r];
     for (std::size_t i = 0; i < layout.count; ++i) {
         for (std::size_t r = torque_rows; r < 6; ++r) {

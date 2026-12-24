@@ -9,7 +9,6 @@ namespace {
 // All relative to rows and columns that have been scaled to order one.
 constexpr double feasibility_tolerance = 1e-9;
 constexpr double cost_tolerance = 1e-10;
-constexpr double pivot_tolerance = 1e-9;
 
 constexpr std::size_t nothing = static_cast<std::size_t>(-1);
 
@@ -24,6 +23,7 @@ struct Simplex {
     std::array<bool, max_columns + 6> in_basis{};
     Vec6 target{};
     double largest_cost = 1;
+    double negligible = 0;
 
     std::array<std::size_t, 6> basis{};
     Mat6 inverse{};
@@ -43,7 +43,7 @@ struct Simplex {
             for (std::size_t r = k + 1; r < 6; ++r) {
                 if (std::abs(a[r][k]) > std::abs(a[best][k])) best = r;
             }
-            if (!(std::abs(a[best][k]) > 1e-14)) return false;
+            if (!(std::abs(a[best][k]) > 1e-18)) return false;
             std::swap(a[k], a[best]);
             std::swap(inverse[k], inverse[best]);
             const double scale = 1 / a[k][k];
@@ -125,7 +125,7 @@ struct Simplex {
             Vec6 reach{};
             double distance = infinity;
             for (std::size_t k = 0; k < 6; ++k) {
-                if (std::abs(rate[k]) <= pivot_tolerance) continue;
+                if (std::abs(rate[k]) <= negligible) continue;
                 double room = rate[k] < 0 ? value[k] : upper[basis[k]] - value[k];
                 if (room < (careful ? 1e-11 : 0)) room = 0;
                 reach[k] = room / std::abs(rate[k]);
@@ -134,7 +134,7 @@ struct Simplex {
             // Among ties, the biggest pivot is the most accurate.
             std::size_t leave = nothing;
             for (std::size_t k = 0; k < 6; ++k) {
-                if (std::abs(rate[k]) <= pivot_tolerance) continue;
+                if (std::abs(rate[k]) <= negligible) continue;
                 if (reach[k] > distance * (1 + 1e-12)) continue;
                 if (leave == nothing ||
                     (careful ? basis[k] < basis[leave]
@@ -170,6 +170,7 @@ void solve_linear(const LinearProgram& p, LinearResult& result) {
     result = {};
     Simplex s;
     s.count = p.count;
+    s.negligible = p.negligible;
 
     // Rows to a largest entry of one.
     Vec6 row_scale{};

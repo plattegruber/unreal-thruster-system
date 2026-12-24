@@ -50,12 +50,20 @@ struct Layout {
     std::array<std::uint8_t, max_ways> ways{};
     bool shared = false;  // whether there are any such
 
-    // Directions in which no thruster has a grip worth more than a millionth of its thrust.
-    // That is rounding noise in the ship's geometry, not control, so the columns above have
-    // it removed. Otherwise "no roll, please" could forbid an engine with a stray 1e-7
-    // of roll from firing at all.
+    // Directions, orthonormal, in which nothing has a grip worth more than a millionth of its
+    // thrust. That is rounding noise in the ship's geometry, not control, so the columns above
+    // have it removed. Otherwise "no roll, please" could forbid an engine with a stray 1e-7 of
+    // roll from firing at all.
+    //
+    // First those in which that goes for all thrusters. After that the ones in which only some
+    // have a grip, all the same way, such as a lone main engine. There the others have the noise
+    // removed, or full thrust of all side jets would pass for a feeble reverse thrust.
     std::size_t dropped_count = 0;
-    std::array<Vec6, 6> dropped{};
+    std::size_t one_way_count = 0;
+    std::array<Vec6, 12> dropped{};
+    // Columns that take part in some combination that adds up to nothing. The ship can push both
+    // ways along whatever these span, and along nothing else.
+    std::array<bool, max_ways> balanced{};
 
     Vec6 to_scaled(const Wrench& wrench) const;
 };
@@ -82,7 +90,14 @@ Layout make_layout(const Ship& ship, const Gimbals* gimbals = nullptr);
 // columns, the weaker ones stay at their nominal direction.
 Layout make_swivel_layout(const Ship& ship);
 
+// Finds the balanced columns; see Layout::balanced.
+void find_balanced(Layout& layout);
+
 // Removes the dropped directions from `v` and returns the length of what was removed.
 double remove_dropped(const Layout& layout, Vec6& v);
+
+// Removes what `v` has along the one-way directions, as far as that is a rounding error in
+// something of length `size`. Returns whether there was any.
+bool remove_one_way_noise(const Layout& layout, double size, Vec6& v);
 
 }  // namespace jetselect::detail

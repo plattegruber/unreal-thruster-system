@@ -134,6 +134,18 @@ double passes_until_change(const LeastSquares& p, const LeastSquaresResult& befo
     return passes;
 }
 
+// Whether `more` burns a million newtons for each newton by which it comes closer. On the edge of
+// what a ship can do, side jets that point a rounding error the right way would go full blast.
+bool not_worth_it(const Job& job, const LeastSquaresResult& less, const LeastSquaresResult& more) {
+    Vec6 gain{};
+    for (std::size_t r = 0; r < 6; ++r) gain[r] = more.achieved[r] - less.achieved[r];
+    double thrust = 0;
+    for (std::size_t i = 0; i < job.layout.count; ++i) {
+        thrust += (more.x[i] - less.x[i]) * job.weight[i];
+    }
+    return 1e-6 * thrust > std::sqrt(dot6(gain, gain));
+}
+
 // Least effort for exactly `target`. Returns false if that is out of reach, in which case
 // `solution` is only a decent attempt. Also gives up if the solver does, which is for the
 // simplex to sort out; see reach().
@@ -156,8 +168,8 @@ bool least_effort(Job& job, const Bounds& bounds, const Vec6& target, bool guess
     // error down to rounding in two. On the very edge of what the ship can do, each pass may
     // take the same small step instead; then take as many as it is good for at once. If that
     // would go on for ever, the target is out of reach.
-    LeastSquaresResult previous;
-    double error = infinity;
+    LeastSquaresResult previous, first;
+    double error = infinity, first_error = infinity;
     for (int pass = 0; pass < most_passes; ++pass) {
         previous = result;
         run(job, p, guess_set && pass == 0, result);
@@ -170,6 +182,14 @@ bool least_effort(Job& job, const Bounds& bounds, const Vec6& target, bool guess
             }
         }
         if (!result.converged || error <= 1e-14 * goal) break;
+        if (pass == 0) {
+            first = result;
+            first_error = error;
+        } else if (first_error <= 5e-7 * goal && not_worth_it(job, first, result)) {
+            result = first;
+            error = 0;
+            break;
+        }
         if (error > 0.3 * before && error <= 1e-11 * goal) break;
 
         double passes = 1;
@@ -920,6 +940,7 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
     for (std::size_t r = 0; r < 6; ++r) error[r] = job.wanted[r] - error[r];
     const double true_error = std::sqrt(dot6(error, error));
     remove_dropped(job.layout, error);
+    remove_one_way_noise(job.layout, gross, error);
     const double force_size = half_length(job.wanted, force_rows);
     const double torque_size = half_length(job.wanted, torque_rows);
     const double all = std::hypot(force_size, torque_size);

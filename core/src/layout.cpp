@@ -3,6 +3,8 @@
 #include <cmath>
 #include <utility>
 
+#include "linear_program.h"
+
 namespace jetselect::detail {
 
 using namespace jetselect::literals;
@@ -10,6 +12,8 @@ using namespace jetselect::literals;
 namespace {
 
 constexpr double weakest_grip = 1e-6;
+// Below this an entry of a column is what rounding left of a zero.
+constexpr double no_grip = 1e-12;
 
 // True if every direction of the symmetric matrix `a` is comfortably well represented, in
 // which case nothing can need dropping. Cholesky with pivoting, stopping at a small pivot.
@@ -69,10 +73,12 @@ Mat6 symmetric_eigenvectors(Mat6 a) {
     return vectors;
 }
 
-Mat6 gram_of(const Layout& layout) {
+using Choice = std::array<bool, max_ways>;  // of columns
+
+Mat6 gram_of(const Layout& layout, const Choice& chosen) {
     Mat6 gram{};
     for (std::size_t i = 0; i < layout.count; ++i) {
-        if (layout.cap[i] <= 0) continue;
+        if (!chosen[i]) continue;
         const Vec6& a = layout.column[i];
         for (std::size_t r = 0; r < 6; ++r) {
             for (std::size_t c = 0; c < 6; ++c) gram[r][c] += a[r] * a[c];
@@ -81,28 +87,65 @@ Mat6 gram_of(const Layout& layout) {
     return gram;
 }
 
-// Drops every direction of weak grip among rows first..last-1, looking at those rows alone.
-void drop_weak_directions(Layout& layout, std::size_t first, std::size_t last) {
-    Mat6 gram = gram_of(layout);
+struct Directions {
+    std::size_t count = 0;
+    std::array<Vec6, 6> way{};
+};
+
+void remove_along(const Vec6& direction, Vec6& v) {
+    const double along = dot6(direction, v);
+    for (std::size_t r = 0; r < 6; ++r) v[r] -= along * direction[r];
+}
+
+// Directions among rows first..last-1, looking at those rows alone, in which none of the chosen
+// columns has a proper grip. Removes them from the chosen columns.
+Directions drop_weak_directions(Layout& layout, const Choice& chosen, std::size_t first,
+                                std::size_t last) {
+    Mat6 gram = gram_of(layout, chosen);
     for (std::size_t r = 0; r < 6; ++r) {
         for (std::size_t c = 0; c < 6; ++c) {
             const bool inside = r >= first && r < last && c >= first && c < last;
             if (!inside) gram[r][c] = 0;
         }
     }
-    layout.dropped_count = 0;
+    Directions weak;
     for (Vec6 direction : symmetric_eigenvectors(gram)) {
         double size = 0, grip = 0;
         for (std::size_t r = first; r < last; ++r) size += direction[r] * direction[r];
         if (size < 0.5) continue;  // one of the rows left out
         for (std::size_t i = 0; i < layout.count; ++i) {
-            if (layout.cap[i] > 0) {
-                grip = larger(grip, std::abs(dot6(direction, layout.column[i])));
-            }
+            if (chosen[i]) grip = larger(grip, std::abs(dot6(direction, layout.column[i])));
         }
-        if (grip < weakest_grip) layout.dropped[layout.dropped_count++] = direction;
+        if (!(grip < weakest_grip)) continue;
+        weak.way[weak.count++] = direction;
     }
-    for (std::size_t i = 0; i < layout.count; ++i) remove_dropped(layout, layout.column[i]);
+    for (std::size_t i = 0; i < layout.count; ++i) {
+        for (std::size_t k = 0; k < weak.count && chosen[i]; ++k) {
+            remove_along(weak.way[k], layout.column[i]);
+        }
+    }
+    return weak;
+}
+
+// The axis of the ship that `direction` is a rounding error away from, or else `direction`.
+Vec6 nearest_axis(const Vec6& direction) {
+    for (std::size_t r = 0; r < 6; ++r) {
+        Vec6 rest = direction;
+        rest[r] = 0;
+        if (dot6(rest, rest) > weakest_grip * weakest_grip) continue;
+        Vec6 axis{};
+        axis[r] = 1;
+        return axis;
+    }
+    return direction;
+}
+
+Directions drop_all_weak_directions(Layout& layout, const Choice& chosen) {
+    // Force and torque on their own first: a tilt of 1e-7 couples the two so neatly that the
+    // whole wrench shows nothing wrong. The last call finds the earlier directions again.
+    drop_weak_directions(layout, chosen, force_rows, force_rows + 3);
+    drop_weak_directions(layout, chosen, torque_rows, torque_rows + 3);
+    return drop_weak_directions(layout, chosen, 0, 6);
 }
 
 }  // namespace
@@ -172,13 +215,143 @@ void add_column(const Ship& ship, std::size_t thruster, Vec3 direction, double c
     layout.thruster[i] = static_cast<std::uint32_t>(thruster);
 }
 
+// A combination cancels a thruster if this comes to less than the thrust of that one. So a stray
+// wrench of up to about 1e-5 of it counts as nothing, and a million times as much thrust of the
+// others is too much.
+constexpr double cost_of_thrust = 1e-6, cost_of_stray = 1e5;
+
+// Solves a * x = b for a symmetric positive definite `a`. False if it is not.
+bool solve_definite(Mat6 a, Vec6& b) {
+    for (std::size_t k = 0; k < 6; ++k) {
+        if (!(a[k][k] > 0)) return false;
+        for (std::size_t i = k + 1; i < 6; ++i) {
+            const double factor = a[i][k] / a[k][k];
+            for (std::size_t j = k + 1; j < 6; ++j) a[i][j] -= factor * a[k][j];
+            b[i] -= factor * b[k];
+        }
+    }
+    for (std::size_t k = 6; k-- > 0;) {
+        for (std::size_t j = k + 1; j < 6; ++j) b[k] -= a[k][j] * b[j];
+        b[k] /= a[k][k];
+    }
+    return true;
+}
+
+// Settles most columns without a linear program. Starts with all thrusters at full and goes, by
+// Newton steps that keep every thrust above zero, to where they add up to nothing. Those that can
+// be cancelled are then well above zero. On the way there may turn up a direction in which some
+// push and none pushes back: those cannot. Clears `open` for the settled ones.
+void settle_most(Layout& layout, Choice& open) {
+    std::array<double, max_ways> x{};
+    for (std::size_t i = 0; i < layout.count; ++i) x[i] = open[i] ? 1 : 0;
+    for (int step = 0; step < 12; ++step) {
+        Vec6 sum{};
+        Mat6 matrix{};
+        double total = 0;
+        for (std::size_t i = 0; i < layout.count; ++i) {
+            if (!(x[i] > 0)) continue;
+            const Vec6& a = layout.column[i];
+            total += x[i];
+            for (std::size_t r = 0; r < 6; ++r) {
+                sum[r] += a[r] * x[i];
+                for (std::size_t c = 0; c < 6; ++c) matrix[r][c] += a[r] * a[c] * x[i] * x[i];
+            }
+        }
+        double cost = cost_of_thrust * total;
+        for (std::size_t r = 0; r < 6; ++r) cost += cost_of_stray * std::abs(sum[r]);
+        bool all = true;
+        for (std::size_t i = 0; i < layout.count; ++i) {
+            if (!(x[i] > 0)) continue;
+            if (x[i] > cost) {
+                layout.balanced[i] = true;
+                open[i] = false;
+            }
+            all = all && !open[i];
+        }
+        if (all) return;
+
+        double trace = 0;
+        for (std::size_t r = 0; r < 6; ++r) trace += matrix[r][r];
+        for (std::size_t r = 0; r < 6; ++r) matrix[r][r] += 1e-13 * trace;
+        Vec6 way = sum;
+        if (!solve_definite(matrix, way)) return;
+        const double size = std::sqrt(dot6(way, way));
+        if (!(size > 0)) return;
+
+        double back = 0, most = 0;
+        for (std::size_t i = 0; i < layout.count; ++i) {
+            if (!(x[i] > 0)) continue;
+            const double along = dot6(way, layout.column[i]);
+            back = larger(back, -along / size);
+            most = larger(most, along * x[i]);
+        }
+        const double clear = larger(1e-4, 2 * back / cost_of_thrust);
+        const double share = most > 0.9 ? 0.9 / most : 1;
+        for (std::size_t i = 0; i < layout.count; ++i) {
+            if (!(x[i] > 0)) continue;
+            const double along = dot6(way, layout.column[i]);
+            if (along / size > clear && open[i]) {
+                open[i] = false;
+                x[i] = 0;
+            }
+            x[i] *= 1 - share * along * x[i];
+        }
+    }
+}
+
+// Finds out how the others can cancel column i at the least effort. Returns false if they cannot.
+bool cancel(const Layout& layout, const Choice& usable, std::size_t i, LinearResult& found) {
+    LinearProgram lp;
+    lp.count = layout.count;
+    for (std::size_t j = 0; j < layout.count; ++j) {
+        if (!usable[j] || j == i) continue;
+        lp.column[j] = layout.column[j];
+        lp.upper[j] = infinity;
+        lp.cost[j] = cost_of_thrust;
+    }
+    for (std::size_t r = 0; r < 6; ++r) {
+        lp.target[r] = -layout.column[i][r];
+        for (const double sign : {1.0, -1.0}) {
+            lp.column[lp.count][r] = sign;
+            lp.upper[lp.count] = infinity;
+            lp.cost[lp.count++] = cost_of_stray;
+        }
+    }
+    solve_linear(lp, found);
+    double cost = 0;
+    for (std::size_t j = 0; j < lp.count; ++j) cost += lp.cost[j] * found.x[j];
+    // Those that take part are cancelled by the rest, unless their part is a tiny one.
+    for (std::size_t j = 0; j < layout.count; ++j) found.x[j] = found.x[j] > cost ? 1 : 0;
+    return found.feasible && cost < 1;
+}
+
 void drop_noise(Layout& layout) {
-    // Force and torque on their own first: a tilt of 1e-7 couples the two so neatly that the
-    // whole wrench shows nothing wrong. The last call finds the earlier directions again.
-    if (!is_well_conditioned(gram_of(layout), 1e-6)) {
-        drop_weak_directions(layout, force_rows, force_rows + 3);
-        drop_weak_directions(layout, torque_rows, torque_rows + 3);
-        drop_weak_directions(layout, 0, 6);
+    Choice all{};
+    for (std::size_t i = 0; i < layout.count; ++i) all[i] = layout.cap[i] > 0;
+    if (!is_well_conditioned(gram_of(layout, all), 1e-6)) {
+        const Directions weak = drop_all_weak_directions(layout, all);
+        for (std::size_t k = 0; k < weak.count; ++k) layout.dropped[k] = weak.way[k];
+        layout.dropped_count = weak.count;
+    }
+    find_balanced(layout);
+    const Directions weak = drop_all_weak_directions(layout, layout.balanced);
+    for (std::size_t k = 0; k < weak.count; ++k) {
+        // This finds the ones above again. Keep what is square to them.
+        Vec6 way = nearest_axis(weak.way[k]);
+        const std::size_t so_far = layout.dropped_count + layout.one_way_count;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (std::size_t j = 0; j < so_far; ++j) remove_along(layout.dropped[j], way);
+        }
+        const double left = std::sqrt(dot6(way, way));
+        if (left < 1e-3) continue;
+        for (double& entry : way) entry /= left;
+        layout.dropped[so_far] = way;
+        ++layout.one_way_count;
+    }
+    for (std::size_t i = 0; i < layout.count; ++i) {
+        for (double& entry : layout.column[i]) {
+            if (std::abs(entry) < no_grip) entry = 0;
+        }
     }
 }
 
@@ -318,15 +491,44 @@ Layout make_swivel_layout(const Ship& ship) {
     return layout;
 }
 
+void find_balanced(Layout& layout) {
+    Choice usable{};
+    for (std::size_t i = 0; i < layout.count; ++i) {
+        usable[i] = layout.cap[i] > 0 && !layout.stuck[i];
+    }
+    layout.balanced = {};
+    Choice open = usable;
+    settle_most(layout, open);
+    for (std::size_t i = 0; i < layout.count; ++i) {
+        LinearResult others;
+        if (!open[i] || layout.balanced[i] || !cancel(layout, usable, i, others)) continue;
+        layout.balanced[i] = true;
+        for (std::size_t j = 0; j < layout.count; ++j) {
+            layout.balanced[j] = layout.balanced[j] || others.x[j] > 0;
+        }
+    }
+}
+
 double remove_dropped(const Layout& layout, Vec6& v) {
     double removed = 0;
     for (std::size_t k = 0; k < layout.dropped_count; ++k) {
-        const Vec6& direction = layout.dropped[k];
-        const double along = dot6(direction, v);
-        for (std::size_t r = 0; r < 6; ++r) v[r] -= along * direction[r];
+        const double along = dot6(layout.dropped[k], v);
         removed += along * along;
+        remove_along(layout.dropped[k], v);
     }
     return std::sqrt(removed);
+}
+
+bool remove_one_way_noise(const Layout& layout, double size, Vec6& v) {
+    bool any = false;
+    for (std::size_t k = 0; k < layout.one_way_count; ++k) {
+        const Vec6& way = layout.dropped[layout.dropped_count + k];
+        const double along = std::abs(dot6(way, v));
+        if (!(along > 0) || along > weakest_grip * size) continue;
+        remove_along(way, v);
+        any = true;
+    }
+    return any;
 }
 
 }  // namespace jetselect::detail

@@ -186,6 +186,85 @@ TEST_CASE("automatic: chases a target that keeps speeding up") {
     CHECK(lost(run) == 0);
 }
 
+TEST_CASE("automatic: a target that speeds up slowly is caught and kept up with") {
+    // The jets alone manage 0.07 m/s², so the engine has to stay turned to it, whatever attitude
+    // was asked for.
+    const double push = GENERATE(0.2, 0.5);
+    const unsigned seed = GENERATE(0u, 1u);
+    CAPTURE(push, seed);
+    Random random(seed);
+    const Vec3 speeding_up = random.direction() * push;
+    const Vec3 start = random.direction() * random.between(20, 400);
+    const bool go = GENERATE(true, false);
+    const Attitude heading = seed % 2 == 0
+                                 ? Attitude::orientation({.orientation = random.orientation()})
+                                 : Attitude::hold();
+    const auto goal = [&](double time, const BodyState&, const StepResult&) {
+        const TargetPoint target{.position = start + speeding_up * (time * time / 2),
+                                 .velocity = speeding_up * time,
+                                 .acceleration = speeding_up};
+        return Command{.attitude = Attitude::automatic({heading}),
+                       .translation = go ? Translation::go_to({.target = target})
+                                         : Translation::match({.target = target})};
+    };
+    const Run run = sim::run(make_tug(), {}, goal, 1.0 / 20, 150);
+    CHECK(run.translation.settled_at < 100);
+    CHECK(late_speed(run) < 1e-3);
+    if (go) CHECK(late_distance(run) < 1e-3);
+    CHECK(run.last.report.translation.arrived);
+    // It may be there for a moment before it has finished turning.
+    CHECK(lost(run) <= 1);
+}
+
+TEST_CASE("automatic: brings a point on the hull to the target") {
+    const Vec3 point{0, 0, 5};
+    Command command = go({0, 0, 500});
+    SECTION("in the attitude asked for") {
+        const double angle = GENERATE(30.0, 180.0);
+        const Quat preferred = Quat::from_axis_angle({0, 1, 0}, angle * pi / 180);
+        command = go({0, 0, 500}, Attitude::orientation({.orientation = preferred}));
+    }
+    SECTION("facing a given way") {
+        command = go({0, 0, 500}, Attitude::point({.body_axis = nose, .toward = {1, 1, 0}}));
+    }
+    SECTION("in any attitude, on a short trip") {
+        const unsigned seed = GENERATE(2u, 7u, 8u);
+        CAPTURE(seed);
+        Random random(seed);
+        command = go(random.direction() * random.between(20, 60));
+    }
+    // The point goes round with the hull, so the trip is not over before the last turn is.
+    const auto done = [](const Run& run) {
+        return std::max(run.translation.settled_at, run.attitude.settled_at);
+    };
+    const double without = done(sim::run(make_tug(), {}, always(command), tick, 60));
+    command.translation.control_point = point;
+    const Run run = sim::run(make_tug(), {}, always(command), tick, 60);
+    CHECK(done(run) < 1.2 * without + 2);
+    CHECK(run.last.report.translation.arrived);
+    CHECK(run.last.report.attitude.arrived);
+    CHECK(lost(run) == 0);
+}
+
+TEST_CASE("automatic: brakes in time, also with an engine that cannot run gently") {
+    const double least = GENERATE(0.1, 0.3, 0.5);
+    const unsigned seed = GENERATE(2u, 3u, 7u, 8u);
+    CAPTURE(least, seed);
+    Random random(seed);
+    Ship ship = make_tug();
+    ship.thrusters[0].min_thrust = least * ship.thrusters[0].max_thrust;
+    const Vec3 way = random.direction() * random.power_of_ten(2, 3.4);
+    BodyState start{.orientation = random.orientation()};
+    start.velocity = random.vector(0, 2);
+    const double dt = 1.0 / 30;
+    const double one_tick = least * 33 * dt;  // m/s, the smallest burn there is
+    const Run run = sim::run(ship, start,
+                             always(go(way, Attitude::hold(), 0.5, 0.02 + 1.5 * one_tick)), dt,
+                             100);
+    CHECK(run.translation.overshoot < 0.01 * length(way) + 1);
+    CHECK(run.last.report.translation.arrived);
+}
+
 TEST_CASE("automatic: the main engine fails on the way") {
     const double when = GENERATE(3.0, 20.0);
     sim::Options options;
@@ -193,8 +272,15 @@ TEST_CASE("automatic: the main engine fails on the way") {
         if (time > when) s.thrusters[0].availability = Availability::Disabled;
     };
     const Run run = sim::run(make_tug(), {}, always(go({300, -200, 500})), 0.05, 1000, options);
-    // It is moving fast by then, so the small jets take minutes to bring it back.
-    CHECK(run.translation.settled_at < 650);
+    // It is moving fast by then, so the small jets take minutes to bring it back: first to stop,
+    // far past the target, and then to return.
+    const auto failed = std::find_if(run.samples.begin(), run.samples.end(),
+                                     [&](const Sample& s) { return s.time > when; });
+    REQUIRE(failed != run.samples.end());
+    const double push = of_axes(analyze(run.ship).linear_acceleration).weakest;
+    const double stopping = length(failed->velocity_error) / push;
+    const double past = push * stopping * stopping / 2 + length(failed->position_error);
+    CHECK(run.translation.settled_at < when + stopping + 2 * std::sqrt(past / push));
     CHECK(late_distance(run) < 1e-6);
     CHECK(run.last.report.translation.arrived);
 }

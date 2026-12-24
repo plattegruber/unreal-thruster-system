@@ -60,6 +60,39 @@ inline Ship rocket(double mass = 10'000, double engine = 300'000, double jet = 5
     return ship;
 }
 
+// Pushes along x with an engine that only works forwards, and has jets for everything else, with
+// `braking` along -x too. The engine and jets are turned into place by quaternions in single
+// precision, on a ship built at some odd angle, so their directions are off by 1e-8 or so. That
+// is what a game engine hands over.
+inline Ship built_at_an_angle(const Quat& angle, bool rounded, bool braking = false) {
+    Ship ship{.body = {.mass = 12'000, .inertia = Mat3::diagonal(20'000, 80'000, 80'000)}};
+    const auto add = [&](Vec3 position, Vec3 direction, double thrust) {
+        const Vec3 x{1, 0, 0};
+        const Vec3 axis = cross(x, direction);
+        const double turn = std::acos(dot(x, direction));
+        const Quat exact =
+            angle * Quat::from_axis_angle(axis == Vec3{} ? Vec3{0, 0, 1} : axis, turn);
+        const auto stored = [](double v) { return static_cast<double>(static_cast<float>(v)); };
+        const Quat q{stored(exact.w), stored(exact.x), stored(exact.y), stored(exact.z)};
+        const Vec3 way = rotate(conjugate(angle), rotate(q, x));
+        ship.thrusters.push_back({.position = position,
+                                  .direction = rounded ? way : direction,
+                                  .max_thrust = thrust});
+    };
+    add({-5, 0, 0}, {1, 0, 0}, 200'000);
+    for (const double x : {4.0, -4.0}) {
+        for (const double y : {1.5, -1.5}) {
+            add({x, y, 0}, {0, 0, 1}, 440);
+            add({x, y, 0}, {0, 0, -1}, 440);
+            add({x, y, 0}, {0, y > 0 ? -1.0 : 1.0, 0}, 440);
+        }
+    }
+    if (braking) {
+        for (const double y : {1.5, -1.5}) add({4, y, 0}, {-1, 0, 0}, 440);
+    }
+    return ship;
+}
+
 // The same ship at another size: lengths, masses and times grow by these factors, and it
 // should fly exactly the same trip.
 inline Ship scaled(Ship ship, double length, double mass, double time) {

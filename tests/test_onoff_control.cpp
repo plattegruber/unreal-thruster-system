@@ -138,6 +138,21 @@ TEST_CASE("on/off flight: a tug that has arrived hardly uses its jets") {
     CHECK(rest < 0.03 * trip);  // over a minute and a half
 }
 
+TEST_CASE("on/off flight: a turn rate once reached stays reached") {
+    Ship ship = on_off(make_tug(), 1);
+    for (std::size_t i = 1; i < ship.thrusters.size(); ++i) {
+        ship.thrusters[i].max_thrust = GENERATE(440.0, 1000.0);
+    }
+    const Command command{
+        .attitude = Attitude::rate({.angular_velocity = {0, 0, 0.05}}),
+        .translation = Translation::go_to({.target = {.position = {10, 5, 8}},
+                                           .position_tolerance = 0.5,
+                                           .velocity_tolerance = 0.01})};
+    const sim::Run run = sim::run(ship, {}, always(command), 1.0 / 60, 200);
+    CHECK(run.last.report.attitude.arrived);
+    CHECK(lost_arrivals(run, &Report::attitude) == 0);
+}
+
 TEST_CASE("on/off flight: a steady push is made of pulses") {
     // The target speeds up, so the ship has to push all the time.
     const Ship ship = on_off(small_box());

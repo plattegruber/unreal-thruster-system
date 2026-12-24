@@ -25,26 +25,15 @@ Vec6 unit_vector(std::size_t row, double sign) {
     return v;
 }
 
-// Marks the thrusters without which a pure push along `direction` is impossible.
-void mark_critical(const Layout& layout, const Caps& caps, const Vec6& direction,
-                   std::array<bool, max_thrusters>& critical) {
+using Marks = std::array<bool, max_thrusters>;
+
+// Whether a pure push along `direction` is possible with thrusters of any strength. Unmarks those
+// that it does not take.
+bool can_push(const Layout& layout, const Vec6& direction, Marks& needed) {
     Caps use{};
-    if (!(attainable_scale(layout, caps, Vec6{}, direction, &use) > 0)) return;
-    // Only a thruster used by every solution can be essential.
-    std::array<bool, max_thrusters> suspect{};
-    for (std::size_t i = 0; i < layout.count; ++i) suspect[i] = use[i] > 1e-9;
-    for (std::size_t i = 0; i < layout.count; ++i) {
-        if (!suspect[i] || critical[i]) continue;
-        Caps without = caps;
-        without[i] = 0;
-        if (!(attainable_scale(layout, without, Vec6{}, direction, &use) > 0)) {
-            critical[i] = true;
-            continue;
-        }
-        for (std::size_t j = 0; j < layout.count; ++j) {
-            suspect[j] = suspect[j] && use[j] > 1e-9;
-        }
-    }
+    if (!(attainable_scale(layout, equal_caps(layout), Vec6{}, direction, &use) > 0)) return false;
+    for (std::size_t i = 0; i < layout.count; ++i) needed[i] = needed[i] && use[i] > 1e-9;
+    return true;
 }
 
 }  // namespace
@@ -59,11 +48,16 @@ LayoutReport analyze(const Ship& ship) {
         return report;
     }
     const Layout layout = make_layout(ship);
-    const Caps caps = equal_caps(layout);
-    std::array<bool, max_thrusters> critical{};
-
     Mat6 basis;
-    report.controllable_axes = controllable_directions(layout, caps, basis);
+    report.controllable_axes = controllable_directions(layout, basis);
+
+    struct Push {
+        Vec6 direction{};
+        bool possible = false;
+        Marks needed{};  // the thrusters that may be essential to it
+    };
+    std::array<Push, 12> pushes{};
+    std::size_t pushes_count = 0;
 
     for (std::size_t row = 0; row < 6; ++row) {
         const std::size_t axis = row % 3;
@@ -90,21 +84,27 @@ LayoutReport analyze(const Ship& ship) {
                      .axis = static_cast<int>(axis),
                      .positive = sign > 0});
             }
-            mark_critical(layout, caps, unit_vector(row, sign), critical);
+            Push& p = pushes[pushes_count++];
+            p.direction = unit_vector(row, sign);
+            p.needed.fill(true);
+            p.possible = can_push(layout, p.direction, p.needed);
         }
     }
 
     // A thruster is critical if losing it takes away a push along some axis, or a whole
     // direction of control that lies between the axes.
+    Ship damaged = ship;
     for (std::size_t i = 0; i < layout.count; ++i) {
-        if (!critical[i] && caps[i] > 0 && report.controllable_axes > 0) {
-            Caps without = caps;
-            without[i] = 0;
-            critical[i] = controllable_directions(layout, without, basis,
-                                                  report.controllable_axes) <
-                          report.controllable_axes;
+        if (!(layout.cap[i] > 0) || layout.stuck[i]) continue;
+        damaged.thrusters[i].availability = Availability::Disabled;
+        const Layout without = make_layout(damaged);
+        damaged.thrusters[i].availability = ship.thrusters[i].availability;
+        bool critical = controllable_directions(without, basis) < report.controllable_axes;
+        for (Push& p : pushes) {
+            if (critical) break;
+            if (p.possible && p.needed[i]) critical = !can_push(without, p.direction, p.needed);
         }
-        if (critical[i]) {
+        if (critical) {
             report.issues.push_back({.kind = LayoutIssueKind::CriticalThruster, .thruster = i});
         }
     }

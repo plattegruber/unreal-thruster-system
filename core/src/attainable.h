@@ -44,8 +44,8 @@ double attainable_scale(const Layout& layout, const Caps& caps, const Vec6& comm
 Caps equal_caps(const Layout& layout);
 
 // How many independent directions the ship can push along both ways, and which: the first
-// rows of `basis`, orthonormal and in scaled units. Stops early on reaching `enough`.
-int controllable_directions(const Layout& layout, const Caps& caps, Mat6& basis, int enough = 6);
+// rows of `basis`, orthonormal and in scaled units.
+int controllable_directions(const Layout& layout, Mat6& basis);
 
 // The torques or forces the ship can make both ways, as the matrix that keeps those and
 // removes the rest. With Rest::Zero they must come without any of the other. `rank` is how

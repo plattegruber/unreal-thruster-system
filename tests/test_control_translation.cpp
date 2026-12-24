@@ -28,6 +28,11 @@ double fastest_trip(const Ship& ship, Vec3 way) {
     return 2 * std::sqrt(length(way) / push);
 }
 
+Command stop_at(Vec3 place) {
+    return {.attitude = Attitude::hold(),
+            .translation = Translation::go_to({.target = {.position = place}})};
+}
+
 }  // namespace
 
 TEST_CASE("travel: to a fixed point and stop there") {
@@ -377,6 +382,25 @@ TEST_CASE("travel: a push from outside that nobody mentioned") {
     CHECK(run.last.report.translation.arrived);
 }
 
+TEST_CASE("travel: a target that speeds up faster than the ship can is reported") {
+    const Ship ship = box();
+    const Vec3 away{0, 0, GENERATE(0.3, 1.0)};  // m/s². The ship has 0.4 m/s².
+    const bool go = GENERATE(true, false);
+    const auto goal = [&](double time, const BodyState&, const StepResult&) {
+        const TargetPoint target{.position = Vec3{0, 0, 20} + away * (time * time / 2),
+                                 .velocity = away * time,
+                                 .acceleration = away};
+        return Command{.attitude = Attitude::hold(),
+                       .translation = go ? Translation::go_to({.target = target})
+                                         : Translation::match({.target = target})};
+    };
+    const Run run = sim::run(ship, {}, goal, tick, 60);
+    const bool can_follow = length(away) < 0.4;
+    CHECK(run.last.report.translation.arrived == can_follow);
+    CHECK(run.last.report.status == (can_follow ? Status::Ok : Status::Saturated));
+    CHECK(std::isfinite(run.last.report.translation.time_to_go) == can_follow);
+}
+
 TEST_CASE("travel: what the ship cannot do it admits, and does the rest") {
     const Ship ship = rocket();  // no way to brake or go back along z
     SECTION("sideways works") {
@@ -414,6 +438,43 @@ TEST_CASE("travel: what the ship cannot do it admits, and does the rest") {
 
 // The spin carries them a long way round before it stops. They must count on what they can do in
 // the attitude they end up in, not in the one they have now.
+TEST_CASE("travel: rounding errors in the thrusters' directions neither stop it nor cost fuel") {
+    for (unsigned seed = 0; seed < 5; ++seed) {
+        CAPTURE(seed);
+        Random random(seed);
+        const Quat angle = random.orientation();
+        const Priority priority = static_cast<Priority>(seed % 3);
+
+        // Nothing pushes back along x. The ship goes the rest of the way all the same.
+        Ship ship = built_at_an_angle(angle, true);
+        ship.settings.priority = priority;
+        Run run = sim::run(ship, {}, always(stop_at({200, 20, 5})), 0.05, 100);
+        CHECK(std::abs(run.body.position.x) < 1e-3);
+        CHECK(std::abs(run.body.position.y - 20) < 1e-3);
+        CHECK(std::abs(run.body.position.z - 5) < 1e-3);
+
+        // Nor can it stop this. It must not burn everything it has for a crooked jet's 1e-5 N.
+        Ship exact = built_at_an_angle(angle, false);
+        exact.settings.priority = priority;
+        const auto stop = always({.attitude = Attitude::hold(),
+                                  .translation = Translation::velocity({})});
+        const BodyState coasting{.velocity = {20, 0.5, 0}};
+        const double needed = sim::run(exact, coasting, stop, 0.05, 60).impulse;
+        run = sim::run(ship, coasting, stop, 0.05, 60);
+        CHECK(length(Vec3{0, run.body.velocity.y, run.body.velocity.z}) < 1e-6);
+        CHECK(run.impulse < 1.5 * needed);
+
+        // With jets to brake, it can do everything.
+        ship = built_at_an_angle(angle, true, true);
+        ship.settings.priority = priority;
+        exact = built_at_an_angle(angle, false, true);
+        exact.settings.priority = priority;
+        const auto there = always(stop_at({0, 20, 5}));
+        CHECK(sim::run(ship, {}, there, 0.05, 100).impulse <
+              1.2 * sim::run(exact, {}, there, 0.05, 100).impulse);
+    }
+}
+
 TEST_CASE("travel: random ships that are told to stop spinning", "[random]") {
     // The single ones used to shoot far past the target.
     const std::uint64_t seed =

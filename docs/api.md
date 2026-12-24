@@ -171,19 +171,26 @@ There is little to tune, and the defaults are meant to be left alone at first.
 - **`Attitude::automatic`** turns the direction of strongest push, usually the main engine, to
   where it is needed, if that saves a good part of the time. It takes the attitude you prefer
   when it is done. The small thrusters steer meanwhile.
+- **A target that keeps speeding up** may need the main engine all the time. With automatic, the
+  ship then stays turned to where the target is speeding up to, and takes the attitude you prefer
+  only once the target eases off; `attitude.arrived` stays off until then. If the ship cannot speed
+  up as fast in any attitude it may take, the report says `Saturated` and `time_to_go` is infinite.
 - **`arrived`** stays on for a ship that has settled. With automatic, the ship does not turn for
   leftovers inside the tolerance, so choose tolerances you can live with.
 - **`max_rate`** holds for every turn, also those that `Attitude::automatic` decides on.
 - **An engine with `min_thrust`** cannot stop more finely than one tick at its lowest thrust. Give
   `go_to` tolerances wider than that or it will keep correcting. The controller does not count on
   such an engine to brake gently, so it brakes in short, strong burns. Once the ship is there,
-  jets with `min_thrust` are left alone as on/off ones are, see below.
+  jets with `min_thrust` are left alone as on/off ones are, see below. With automatic, a coarse main
+  engine may leave the last metres to the jets. In 60 random trips of 100 m to 3 km with the tug
+  of the examples, 2 went 5 to 7 m past the target with a minimum of 10 %, 1 by 11 m with 30 %
+  and 2 by up to 13 m with 50 %. Without a minimum none went further than 3 m.
 - **Very lopsided ships**, with hundreds of times less thrust or torque one way than another, may
   fly past the target and need a second approach, most of all when they start out spinning.
-- **Turning round to brake** needs jets that match the engine. Of 60 random trips on ships whose
-  only way to push fore and aft was the main engine, 2 flew past the target: by 42 m on a trip of
-  717 m, and by 44 m on one of 1248 m. Their engines gave about 70 and 250 times the acceleration
-  of the jets. Both came back and settled. A few jets that push fore and aft, or a lower
+- **Turning round to brake** needs jets that match the engine. Of 200 random trips on ships whose
+  only way to push fore and aft was the main engine, 5 flew past the target by more than 2 % of the
+  distance: by 11 m on a trip of 51 m, and at worst by 624 m on one of 1085 m. All five started
+  off with some speed. They came back and settled. A few jets that push fore and aft, or a lower
   `max_speed`, make it easier.
 - **Ships that push themselves along when they turn**, such as one with nothing but a gimbaled
   main engine, turn as far as they can: a single engine cannot roll the ship about its own line
@@ -257,6 +264,11 @@ There is little to tune, and the defaults are meant to be left alone at first.
   is rounded to nothing.
 - `analyze` and `authority` ignore `min_thrust` and `max_throttle_rate`, take movable thrusters
   at their nominal direction and on/off ones as if they could be throttled.
+
+- Directions of thrust are taken as exact to about a millionth, no better than single precision and
+  a few rotations leave them. Control that rests on less than that, such as two jets pushing
+  forwards because both are a hair crooked, counts as none: `analyze` does not list it, and
+  nothing is burnt for it.
 
 ## Capacity
 

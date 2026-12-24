@@ -259,6 +259,18 @@ struct Walk {
         return true;
     }
 
+    // Whether the held rows can still be put right by the thrusters in use without this one.
+    bool holds_without(std::size_t place) const {
+        SmallMatrix across{}, nothing{};
+        std::size_t n = 0;
+        for (std::size_t k = 0; k < used_count; ++k) {
+            if (k == place) continue;
+            for (std::size_t r = 0; r < held_count; ++r) across[r][n] = held[used[k]][r];
+            ++n;
+        }
+        return make_triangle(across, held_count, n, nothing, 0).sound;
+    }
+
     // How fast the square of the distance would shrink with more of thruster i, and what of that
     // may be rounding error.
     struct Pull {
@@ -282,6 +294,7 @@ struct Walk {
 void find_closest(const ClosestProblem& p, ClosestResult& result) {
     Walk w;
     w.count = p.count;
+    result.converged = false;
     ColumnValues range{}, base{};
     for (std::size_t r = p.first; r < p.last; ++r) w.target[r] = p.target[r];
     for (std::size_t i = 0; i < p.count; ++i) {
@@ -335,15 +348,21 @@ void find_closest(const ClosestProblem& p, ClosestResult& result) {
         newest = p.count;
         if (!sound) break;
 
+        double largest = 0;
+        for (std::size_t k = 0; k < w.used_count; ++k) {
+            largest = larger(largest, std::abs(step[k]));
+        }
         double share = 1;
         std::size_t blocked = most_in_use;
         for (std::size_t k = 0; k < w.used_count; ++k) {
             const std::size_t i = w.used[k];
             const double end = step[k] > 0 ? w.high[i] : w.low[i];
-            if (std::abs(end - w.x[i]) < share * std::abs(step[k])) {
-                share = std::abs(end - w.x[i]) / std::abs(step[k]);
-                blocked = k;
-            }
+            if (!(std::abs(end - w.x[i]) < share * std::abs(step[k]))) continue;
+            // One that hardly moves may be the only one to keep a held row right. Let it go a hair
+            // too far then; the end sees to that.
+            if (std::abs(step[k]) < 1e-6 * largest && !w.holds_without(k)) continue;
+            share = std::abs(end - w.x[i]) / std::abs(step[k]);
+            blocked = k;
         }
         w.move(step, share);
         if (blocked < most_in_use) {

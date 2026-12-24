@@ -5,7 +5,7 @@
 #include <limits>
 
 #include "attainable.h"
-#include "random_ships.h"
+#include "control_ships.h"
 
 using namespace test;
 using Catch::Approx;
@@ -103,6 +103,26 @@ TEST_CASE("analyze: a single engine controls nothing both ways") {
     ship.thrusters.clear();
     CHECK(analyze(ship).controllable_axes == 0);
     CHECK(analyze(ship).issues.size() == 12);
+}
+
+TEST_CASE("analyze: rounding errors in the directions are not control") {
+    // The jets can push along x only by as much as they are crooked, 1e-8 of their thrust.
+    const LayoutReport exact = analyze(built_at_an_angle({}, false));
+    REQUIRE(exact.controllable_axes == 5);
+    for (unsigned seed = 0; seed < 50; ++seed) {
+        CAPTURE(seed);
+        Random random(seed);
+        const LayoutReport r = analyze(built_at_an_angle(random.orientation(), true));
+        CHECK(r.controllable_axes == 5);
+        CHECK(r.force[0].negative < 1);
+        CHECK(count_issues(r, LayoutIssueKind::CriticalThruster) ==
+              count_issues(exact, LayoutIssueKind::CriticalThruster));
+        for (std::size_t i = 0; i < 3; ++i) {
+            CHECK(r.force[i].positive == Approx(exact.force[i].positive).epsilon(1e-5));
+            CHECK(r.torque[i].positive == Approx(exact.torque[i].positive).epsilon(1e-5));
+            CHECK(r.torque[i].negative == Approx(exact.torque[i].negative).epsilon(1e-5));
+        }
+    }
 }
 
 TEST_CASE("analyze: angular acceleration accounts for a tilted inertia") {
@@ -293,4 +313,15 @@ TEST_CASE("strongest push: finds the main engine, and what is left of it while t
     const Reach reach = force_reach(layout);
     CHECK(reach.rank == 1);
     CHECK(length(reach.keep * Vec3{3, 4, 5} - Vec3{3, 0, 0}) < 1e-9);
+}
+
+TEST_CASE("strongest push: a trace of torque that nothing can make does not put it out") {
+    using namespace jetselect::detail;
+    // Without roll jets, what the spin asks for has a rounding error about the long axis.
+    Ship ship = rocket();
+    for (Thruster& t : ship.thrusters) {
+        if (t.position.x != 0) t.availability = Availability::Disabled;
+    }
+    const Vec3 engine = strongest_push(make_layout(ship), {0, 0, 1}, {1000, -500, 1e-3});
+    CHECK(engine.z == Approx(300'000));
 }
