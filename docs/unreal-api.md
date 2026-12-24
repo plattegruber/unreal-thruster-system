@@ -91,7 +91,7 @@ speed. Without it the stick sets a push, and the ship drifts when it is released
 | Setting | Meaning |
 |---|---|
 | `bThrustersEnabled` | Main switch |
-| `bApplyForces` | Clear it to get outputs only |
+| `bApplyForces` | Clear it to get outputs only, and push the body yourself |
 | `bConfigureBodyForSpace` | Run `ConfigureBodyForSpace` when play begins. On by default. |
 | `Priority`, `Objective`, `AuthorityMargin` | See `Settings` in [api.md](api.md) |
 | `bTurnToBurn` | The ship may turn by itself to use a stronger engine |
@@ -122,14 +122,16 @@ axis, with warnings in yellow.
   before every step, with async physics on or off. The game thread hands it the orders each
   frame, and reads the outputs back after physics.
 - **Force.** The sum of all thruster forces is applied at the centre of mass, along with the
-  sum of their torques. For a rigid body this is the same as pushing at each thruster.
+  sum of their torques. For a rigid body this is the same as pushing at each thruster. What Chaos
+  rounded off its velocity and spin in the last step is added, and its rotation is set right in the
+  last digit.
 - **Targets.** If a target is fixed to a simulating body, that body is read on the physics
   thread at the moment of the step. Otherwise its velocity is worked out from how far it moves
   and how long that took, so it may well be moved less often than every frame, by a timer or by
   replication. In between it is taken to carry on, until its next move is well overdue. After
-  half a second or more at rest its velocity is known from the second move on, so a target that
-  is moved less often than twice a second always looks as if it stands still. The same goes for
-  `ReferenceFrame`.
+  more than half a second at rest its velocity is known from the second move on, so a target that
+  is moved less often than twice a second always looks as if it stands still. In
+  fast-forward, three frames are allowed if that is longer. The same goes for `ReferenceFrame`.
 - **Units** are converted in one file, `JetselectUnits.h`: 1 N is 100 Unreal force units, 1 N m
   is 10,000 torque units and 1 kg m² is 10,000 kg cm².
 - **No handedness conversion.** Unreal's axes are left-handed, but only drawings care. The
@@ -143,10 +145,9 @@ axis, with warnings in yellow.
 
 ## Limits
 
-- **Precision.** Chaos stores rotation, velocity and inertia in single precision, whatever the
-  plugin does. Small pushes on a fast ship, and very slow turns, are rounded or lost altogether.
-  Large ships suffer first: they may not respond, or never report `arrived`. The numbers and what
-  to do are under [Large ships in Unreal](limitations.md#large-ships-in-unreal).
+- **Precision.** Chaos stores rotation and velocity in single precision, which loses small pushes
+  on a fast ship and very slow turns. The plugin makes up for that on the ships it flies, but not
+  with `bApplyForces` off. See [Large ships in Unreal](limitations.md#large-ships-in-unreal).
 - **Networking.** Orders replicate from the server, so give them there. Each machine then flies
   the body itself if it simulates there. Where it does not, outputs stay at zero. Chaos
   resimulation (network physics prediction) is not supported: the solver's memory is not

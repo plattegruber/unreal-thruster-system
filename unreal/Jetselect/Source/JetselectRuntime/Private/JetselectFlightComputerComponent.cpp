@@ -140,6 +140,17 @@ namespace
 		return Body && GetProxy(*Body) == Proxy;
 	}
 
+	/**
+	 * Where the body was when the components on it were last moved. The engine leaves them behind
+	 * until the body has turned by about 0.01 degrees, so measuring one of them against the body
+	 * itself would make it drift and jump, by a metre at 5 km.
+	 */
+	FTransform GetBodyTransform(const FBodyInstance& Body)
+	{
+		const UPrimitiveComponent* Owner = Body.OwnerComponent.Get();
+		return Owner && Body.InstanceBodyIndex == INDEX_NONE ? Owner->GetComponentTransform() : Body.GetUnrealWorldTransform();
+	}
+
 	/** Position in metres and rotation, as seen from a body. Ignores scale. */
 	void ToLocal(const FTransform& BodyTransform, const FTransform& World, jetselect::Vec3& OutPoint, jetselect::Quat& OutRotation)
 	{
@@ -344,7 +355,7 @@ FJetselectTracked FJetselectFlight::Track(const USceneComponent* Component, FSam
 		}
 		Out.bValid = true;
 		Out.Proxy = GetProxy(*Other);
-		ToLocal(Other->GetUnrealWorldTransform(), World, Out.Point, Out.Rotation);
+		ToLocal(GetBodyTransform(*Other), World, Out.Point, Out.Rotation);
 		return Out;
 	}
 
@@ -590,7 +601,7 @@ void UJetselectFlightComputerComponent::UpdateThrusters(FBodyInstance* Body)
 	F.Ship.thrusters.resize(static_cast<std::size_t>(F.Slots.Num()));
 	F.bLayoutChanged |= bNewBody || OldCount != F.Ship.thrusters.size();
 
-	const FTransform BodyTransform = Body->GetUnrealWorldTransform();
+	const FTransform BodyTransform = GetBodyTransform(*Body);
 	for (int32 Index = 0; Index < F.Slots.Num(); ++Index)
 	{
 		FSlot& Slot = F.Slots[Index];
@@ -646,7 +657,7 @@ FBodyInstance* UJetselectFlightComputerComponent::DescribeShip(jetselect::Ship& 
 	FTransform BodyTransform = GetOwner() ? GetOwner()->GetActorTransform() : FTransform::Identity;
 	if (Body)
 	{
-		BodyTransform = Body->GetUnrealWorldTransform();
+		BodyTransform = GetBodyTransform(*Body);
 		OutShip.body = ReadMass(*Body);
 	}
 	const auto Add = [&](UJetselectThrusterComponent* Thruster, jetselect::Vec3 Position, const jetselect::Quat& Rotation)
@@ -994,7 +1005,7 @@ FlightOrder UJetselectFlightComputerComponent::MakeOrder(const FBodyInstance& Bo
 	{
 		jetselect::Vec3 Point;
 		jetselect::Quat Unused;
-		ToLocal(Body.GetUnrealWorldTransform(), Command.ControlPoint->GetComponentTransform(), Point, Unused);
+		ToLocal(GetBodyTransform(Body), Command.ControlPoint->GetComponentTransform(), Point, Unused);
 		Order.control_point = Point;
 	}
 	return Order;

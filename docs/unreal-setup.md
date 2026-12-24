@@ -116,6 +116,12 @@ For a nozzle that swivels, attach its mesh to the thruster component, and set th
 - **Async physics** (Project Settings, Physics, Tick Physics Async) is supported either way.
   With it on, the flight computer runs at the fixed physics rate, which gives the most even
   results. A rate of 60 Hz or more is sensible for small, quick ships.
+- **Fast-forward and low frame rates.** Unreal gives physics at most **Max Physics Delta Time** per
+  frame, 1/30 s by default. The rest of the frame's game time is dropped, so with time
+  dilation ships fly slower than the game clock says. Raise it in Project Settings, Physics (1 s at most),
+  for example to 0.35 s for 20 times at 60 frames a second. Large ships can take steps that long.
+  Small, quick ones cannot, so turn on **Substepping** for them. The limit is then
+  **Max Substep Delta Time** x **Max Substeps** (16 at most) instead. This comes from reading the engine's source.
 - **Your own gravity.** The plugin turns off Unreal's gravity on the ship. If your sim applies
   its own, keep doing that, and put the same acceleration in `ExternalAcceleration` (cm/s²,
   every tick if it changes) so that the thrusters counter it. If everything nearby falls
@@ -135,7 +141,8 @@ For a nozzle that swivels, attach its mesh to the thruster component, and set th
 | It drifts sideways while turning | The thrusters cannot make a pure turn. The yellow lines say which way. |
 | It creeps to a halt when it should drift | Something still damps it, or another component sets its velocity. |
 | It shakes near its goal | Another system is also pushing it, or `MinThrust` is high for the mass. On/off thrusters always pulse a little. |
-| It moves in jumps at high speed, or a big ship does not respond or never arrives | Rounding in Unreal's physics, see [Large ships in Unreal](limitations.md#large-ships-in-unreal). |
+| It moves in jumps at high speed, or a big ship does not respond or never arrives | With `bApplyForces` off, rounding in Unreal's physics, see [Large ships in Unreal](limitations.md#large-ships-in-unreal). Otherwise, something else is pushing it. |
+| It lags behind the game clock when time runs fast | **Max Physics Delta Time**, see above. |
 | `unresolved external` or `DLLIMPORT` errors when building | The core was not packaged, or your module lacks `JetselectCore` in its `.Build.cs`. |
 
 ## What to report back

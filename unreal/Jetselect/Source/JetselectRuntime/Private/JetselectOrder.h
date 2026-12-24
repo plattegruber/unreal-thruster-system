@@ -98,8 +98,8 @@ jetselect::BodyState carried_forward(const jetselect::BodyState& sampled, double
 // Works out how something moves from where it is once a frame. It may well move less often than
 // that, on a timer or whenever the server sends news, so its speed is measured from one move to
 // the next, and in between it is taken to carry on. If the next move is well overdue, it has
-// stopped. After more than half a second at rest, the first move is taken for a jump, and the
-// speed is known from the second.
+// stopped. After a rest of more than half a second and three frames, the first move is taken for a
+// jump, and the speed is known from the second.
 class MotionTrack {
 public:
     MotionTrack() = default;
@@ -121,6 +121,9 @@ private:
     jetselect::BodyState last_{};  // as it was at the last change
     Timing travel_{}, turn_{};
 };
+
+// The shortest turn that `q` stands for, as axis times angle.
+jetselect::Vec3 rotation_vector(const jetselect::Quat& q);
 
 bool follows_target(AttitudeOrder order);
 bool follows_target(TranslationOrder order);

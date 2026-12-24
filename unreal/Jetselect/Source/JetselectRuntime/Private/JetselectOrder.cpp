@@ -19,13 +19,6 @@ TargetPoint resolve(const Place& place, const Frame& frame) {
             .acceleration = {}};
 }
 
-// The shortest turn that `q` stands for, as axis times angle.
-Vec3 rotation_vector(const Quat& q) {
-    const Vec3 half = q.w < 0 ? Vec3{-q.x, -q.y, -q.z} : Vec3{q.x, q.y, q.z};
-    const double sine = length(half);
-    return sine > 0 ? half * (2 * std::atan2(sine, std::abs(q.w)) / sine) : Vec3{};
-}
-
 Attitude aim_at(const FlightOrder& order, const BodyState& self, Vec3 place) {
     const Vec3 toward = place - self.position;
     if (!(dot(toward, toward) > 0)) return Attitude::hold();
@@ -127,6 +120,12 @@ bool can_be_automatic(AttitudeMode mode) {
 
 }  // namespace
 
+Vec3 rotation_vector(const Quat& q) {
+    const Vec3 half = q.w < 0 ? Vec3{-q.x, -q.y, -q.z} : Vec3{q.x, q.y, q.z};
+    const double sine = length(half);
+    return sine > 0 ? half * (2 * std::atan2(sine, std::abs(q.w)) / sine) : Vec3{};
+}
+
 Frame frame_of(const Target& reference) {
     const Vec3 center = reference.center_of_mass;
     const TargetPoint origin = guidance::point_on(reference.body, reference.point, center);
@@ -162,8 +161,9 @@ BodyState carried_forward(const BodyState& sampled, double age) {
 
 Vec3 MotionTrack::speed_after(Timing& timing, bool changed, Vec3 change, Vec3 speed,
                               double frame_time) {
-    constexpr double longest_pause = 0.5;  // s
-    constexpr double overdue = 2.5;        // intervals; moves on a timer come unevenly
+    // In game time, of which one frame can cover a lot when it runs fast.
+    const double longest_pause = std::fmax(0.5, 3 * frame_time);  // s
+    constexpr double overdue = 2.5;  // intervals; moves on a timer come unevenly
     timing.age += frame_time;
     if (changed) {
         timing.interval = timing.age;

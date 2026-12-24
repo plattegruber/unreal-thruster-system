@@ -76,6 +76,9 @@ private:
 	virtual void OnPreSimulate_Internal() override;
 
 	jetselect_unreal::FlightMemory Flight;
+	jetselect_unreal::SpinWatch AttitudeSpin;
+	jetselect_unreal::SpinWatch TranslationSpin;
+	jetselect_unreal::SpinWatch FrameSpin;
 	Chaos::FSingleParticlePhysicsProxy* LastProxy = nullptr;
 	uint32 LastLayoutSerial = 0;
 };

@@ -60,12 +60,47 @@ Flown fly_for(double seconds, fake::Body body, const FlightOrder& order,
         Frame frame = start_frame;
         frame.position = frame.position + frame.velocity * time;
 
-        const BodyReading self = read_body(body);
-        const Wrench net = fly(flight, ship, self, order, targets, frame, dt);
-        push_body<fake::DVector>(body, self.state.orientation, net);
+        fly_body<fake::DVector, fake::DQuat>(flight, body, ship, order, targets, frame, dt, true);
         body.advance(dt);
     }
     return {body, flight.result};
+}
+
+// A hull of solid stone, five times as long as it is wide, with jets for a given acceleration at
+// its corners. What it does in a step is far below what single precision resolves. It lies at an
+// odd angle, since single precision is much finer next to no rotation at all.
+const Quat odd_angle = Quat::from_axis_angle({1, 2, 3}, 1.1);
+struct Giant {
+    fake::Body body{};
+    Ship ship{};
+};
+Giant make_giant(double length, double acceleration, double main_engine = 0) {
+    Giant g;
+    const double width = length / 5, mass = 2700 * length * width * width;
+    const double along = mass * width * width / 6;
+    const double across = mass * (length * length + width * width) / 12;
+    g.body.orientation = fake::FQuat(odd_angle);
+    g.body.mass = static_cast<float>(mass);
+    g.body.moments = {along * inertia_per_kg_m2, across * inertia_per_kg_m2,
+                      across * inertia_per_kg_m2};
+    const Vec3 half{length / 2, width / 2, width / 2};
+    for (int i = 0; i < 24; ++i) {
+        const double x = i & 1 ? 1 : -1, y = i & 2 ? 1 : -1, z = i & 4 ? 1 : -1;
+        const Vec3 inward[] = {{-x, 0, 0}, {0, -y, 0}, {0, 0, -z}};
+        g.ship.thrusters.push_back({.position = {x * half.x, y * half.y, z * half.z},
+                                    .direction = inward[i / 8],
+                                    .max_thrust = mass * acceleration / 4});
+    }
+    if (main_engine > 0) {
+        g.ship.thrusters.push_back({.position = {-half.x, 0, 0},
+                                    .direction = {1, 0, 0},
+                                    .max_thrust = mass * main_engine});
+    }
+    return g;
+}
+
+Vec3 point_of(const fake::Body& body, Vec3 point) {
+    return metres(body.position) + rotate(rotation(body.orientation), point);
 }
 
 }  // namespace
@@ -232,9 +267,7 @@ TEST_CASE("A ship whose target is destroyed neither brakes nor drifts") {
         Targets targets;
         if (i < 5 * 60) targets = {.attitude = station, .translation = station};
         if (i == 5 * 60) when_lost = metres(body.velocity);
-        const BodyReading self = read_body(body);
-        const Wrench net = fly(flight, ship, self, order, targets, {}, dt);
-        push_body<fake::DVector>(body, self.state.orientation, net);
+        fly_body<fake::DVector, fake::DQuat>(flight, body, ship, order, targets, {}, dt, true);
         // Something keeps nudging it.
         if (i >= 5 * 60) body.AddForce(fake::DVector(Vec3{0, 0, 100 * 50}));
         body.advance(dt);
@@ -247,4 +280,162 @@ TEST_CASE("A ship whose target is destroyed neither brakes nor drifts") {
     order.translation = TranslationOrder::Velocity;
     fly(flight, ship, read_body(body), order, {}, {}, dt);
     CHECK(!flight.velocity_when_lost);
+}
+
+TEST_CASE("A giant brings its bow to a place and says so") {
+    for (const double size : {10e3, 50e3, 100e3}) {
+        CAPTURE(size);
+        const double dt = 1.0 / 30;
+        Giant g = make_giant(size, 0.02);
+        const Vec3 bow{size / 2, 0, 0};
+        FlightOrder order;
+        order.attitude = AttitudeOrder::Orientation;
+        order.orientation = Quat::from_axis_angle({0, 0, 1}, 0.002) * odd_angle;
+        order.angle_tolerance = 1e-4;
+        order.translation = TranslationOrder::GoToPlace;
+        order.control_point = bow;
+        order.place.position = rotate(order.orientation, bow) + Vec3{40, 10, 0};
+        order.position_tolerance = 0.2;
+        order.velocity_tolerance = 0.005;
+        FlightMemory flight;
+        int left_again = 0;
+        bool arrived = false;
+        for (int i = 0; i * dt < 900; ++i) {
+            fly_body<fake::DVector, fake::DQuat>(flight, g.body, g.ship, order, {}, {}, dt, true);
+            g.body.advance(dt);
+            const bool now = flight.result.report.translation.arrived;
+            left_again += arrived && !now;
+            arrived = now;
+        }
+        CHECK(arrived);
+        CHECK(left_again == 0);
+        CHECK(flight.result.report.attitude.arrived);
+        CHECK(close(point_of(g.body, bow), order.place.position, 0.1));
+    }
+}
+
+TEST_CASE("Pushes too weak for single precision add up all the same") {
+    // 1 km/s sideways, and 0.5 mm/s^2 of thrust to change it with. A step's worth is a tenth of
+    // the last digit.
+    const double dt = 1.0 / 60;
+    Giant g = make_giant(20e3, 5e-4);
+    g.body.velocity = {60000, 80000, 0};
+    FlightOrder order;
+    order.attitude = AttitudeOrder::Hold;
+    order.translation = TranslationOrder::Velocity;
+    order.velocity = Vec3{600, 800, 0} + rotate(odd_angle, {0, 0.1, 0});
+    FlightMemory flight;
+    int steps = 0;
+    while (steps * dt < 600 && !flight.result.report.translation.arrived) {
+        fly_body<fake::DVector, fake::DQuat>(flight, g.body, g.ship, order, {}, {}, dt, true);
+        g.body.advance(dt);
+        ++steps;
+    }
+    CHECK(steps * dt == Approx(0.1 / 5e-4).margin(30));
+    CHECK(close(metres(g.body.velocity), order.velocity, 0.011));
+}
+
+TEST_CASE("Weak brakes work at high speed") {
+    // The engine that brought it to 600 m/s cannot push back, and jets have to stop it. Their push
+    // is less than half of the last digit per step.
+    const double dt = 1.0 / 60;
+    Giant g = make_giant(10e3, 1e-3, 0.05);
+    const Vec3 ahead = rotate(odd_angle, {1, 0, 0});
+    g.body.velocity = centimetres<fake::FVector>(ahead * 600);
+    FlightOrder order;
+    order.attitude = AttitudeOrder::Hold;
+    order.translation = TranslationOrder::GoToPlace;
+    order.place.position = ahead * 1.8e8;  // no closer than it can stop
+    FlightMemory flight;
+    for (int i = 0; i < 120 * 60; ++i) {
+        fly_body<fake::DVector, fake::DQuat>(flight, g.body, g.ship, order, {}, {}, dt, true);
+        g.body.advance(dt);
+    }
+    CHECK(dot(metres(g.body.velocity), ahead) == Approx(600 - 1e-3 * 120).margin(0.002));
+}
+
+TEST_CASE("A small ship docks far from the middle of a giant that hardly turns") {
+    // Its spin is there to read but, in single precision, too slow to ever turn it. At the port
+    // that would make 5 cm/s.
+    const double dt = 1.0 / 60;
+    Giant giant = make_giant(100e3, 0.01);
+    giant.body.spin = {0, 0, 1e-6};
+    giant.body.velocity = {2000, 0, 0};
+    fake::Body body = make_body();
+    const Ship ship = make_ship();
+    const Vec3 port{49e3, 10010, 0};
+    body.position = centimetres<fake::DVector>(rotate(odd_angle, port + Vec3{20, 50, 0}));
+    body.velocity = giant.body.velocity;
+
+    FlightOrder order;
+    order.attitude = AttitudeOrder::Hold;
+    order.translation = TranslationOrder::GoToTarget;
+    FlightMemory flight;
+    SpinWatch watch;
+    int late = 0;
+    for (int i = 0; i * dt < 180; ++i) {
+        const BodyReading read = read_body(giant.body);
+        Motion moving = motion_of(read);
+        moving.spin = watch.see(&giant, moving.orientation, moving.spin, dt);
+        Targets targets;
+        targets.translation = Target{.body = with_motion(read, moving).state, .point = port};
+        fly_body<fake::DVector, fake::DQuat>(flight, body, ship, order, targets, {}, dt, true);
+        body.advance(dt);
+        giant.body.advance(dt);
+        late += i * dt > 60 && !flight.result.report.translation.arrived;
+    }
+    CHECK(giant.body.orientation.plain() == fake::FQuat(odd_angle).plain());
+    CHECK(late == 0);
+}
+
+TEST_CASE("The watch over a spin finds what single precision makes of it") {
+    const double dt = 1.0 / 60;
+    for (const double rate : {0.0, 1e-7, 3e-6, 1e-5, 1e-3, 0.3}) {
+        CAPTURE(rate);
+        fake::Body body = make_body();
+        body.orientation = fake::FQuat(odd_angle);
+        body.moments = {1e7, 1e7, 1e7};
+        body.spin = {0, 0, rate};
+        SpinWatch watch;
+        Vec3 seen;
+        Quat before;
+        for (int i = 0; i < 3600; ++i) {
+            const Quat now = rotation(body.orientation);
+            if (i == 2400) before = now;
+            seen = watch.see(&body, now, plain(body.spin), dt);
+            body.advance(dt);
+        }
+        const Vec3 turned =
+            rotation_vector(rotation(body.orientation) * conjugate(before)) * (1.0 / 20);
+        if (rate < 0.1) CHECK(close(seen, turned, 1e-6));
+        CHECK(close(seen, {0, 0, rate}, 4e-6));
+    }
+}
+
+TEST_CASE("What something else does to the ship is not undone") {
+    const double dt = 1.0 / 60;
+    Giant g = make_giant(10e3, 0.01);
+    FlightOrder order;  // free: no thrust at all
+    FlightMemory flight;
+    const auto step = [&] {
+        fly_body<fake::DVector, fake::DQuat>(flight, g.body, g.ship, order, {}, {}, dt, true);
+        g.body.advance(dt);
+    };
+    g.body.velocity = {10000, 0, 0};
+    for (int i = 0; i < 10; ++i) step();
+    g.body.velocity = {10000.01, 0, 0};
+    g.body.spin = {0, 1e-6, 0};
+    const Quat nudged = Quat::from_axis_angle({0, 0, 1}, 1e-3) * odd_angle;
+    g.body.orientation = fake::FQuat(nudged);
+    for (int i = 0; i < 10; ++i) step();
+    CHECK(g.body.velocity.X == 10000.01f);
+    CHECK(g.body.spin.Y == 1e-6f);
+    CHECK(length(rotation_vector(rotation(g.body.orientation) * conjugate(nudged))) < 4e-7);
+
+    // And if the thrusters are not to push, the ship is left alone altogether.
+    const fake::Body before = g.body;
+    fly_body<fake::DVector, fake::DQuat>(flight, g.body, g.ship, order, {}, {}, dt, false);
+    CHECK_FALSE(flight.expected);
+    CHECK(g.body.orientation.plain() == before.orientation.plain());
+    CHECK(g.body.position.plain() == before.position.plain());
 }

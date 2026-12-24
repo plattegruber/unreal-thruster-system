@@ -251,12 +251,12 @@ struct Watched {
     Vec3 velocity{};
     Vec3 spin{};
     int every = 1;
+    double dt = 1.0 / 60;
     MotionTrack track{};
     BodyState real{}, shown{}, seen{};
     int frame = 0;
 
     void run(int frames) {
-        const double dt = 1.0 / 60;
         for (int i = 0; i < frames; ++i) {
             real.velocity = velocity;
             real.angular_velocity = spin;
@@ -283,6 +283,22 @@ TEST_CASE("The speed of a target is right however seldom it is moved") {
         CHECK(close(rotate(target.seen.orientation, {1, 0, 0}),
                     rotate(target.real.orientation, {1, 0, 0})));
     }
+}
+
+TEST_CASE("The speed of a target is right in fast-forward") {
+    const double dt = GENERATE(0.4, 0.6, 2.0, 30.0);
+    CAPTURE(dt);
+    Watched target{.velocity = {30, -4, 2}, .spin = {0, 0.002, 0}, .dt = dt};
+    target.run(3);
+    for (int i = 0; i < 20; ++i) {
+        target.run(1);
+        CHECK(close(target.seen.velocity, {30, -4, 2}));
+        CHECK(close(target.seen.angular_velocity, {0, 0.002, 0}));
+        CHECK(close(target.seen.position, target.real.position));
+    }
+    target.velocity = target.spin = {};
+    target.run(4);
+    CHECK(target.seen.velocity == Vec3{});
 }
 
 TEST_CASE("A target that stops is soon seen to have stopped") {

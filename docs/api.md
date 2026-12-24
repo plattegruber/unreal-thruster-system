@@ -172,7 +172,9 @@ There is little to tune, and the defaults are meant to be left alone at first.
   a quarter with `ForceFirst`.
 - **`Attitude::automatic`** turns the direction of strongest push, usually the main engine, to
   where it is needed, if that saves a good part of the time. It takes the attitude you prefer
-  when it is done. The small thrusters steer meanwhile.
+  when it is done, which may be right beside the target. If the hull is long, go to a point more
+  than its length away first, and fly the last stretch with a fixed attitude. The small thrusters
+  steer meanwhile.
 - **A target that keeps speeding up** may need the main engine all the time. With automatic, the
   ship then stays turned to where the target is speeding up to, and takes the attitude you prefer
   only once the target eases off; `attitude.arrived` stays off until then. If the ship cannot speed

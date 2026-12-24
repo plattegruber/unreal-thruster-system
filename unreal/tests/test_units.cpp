@@ -32,8 +32,9 @@ TEST_CASE("One newton metre spins up one kg m2 by one radian per second, every s
     fake::Body body;
     body.moments = {inertia_per_kg_m2, 2 * inertia_per_kg_m2, 4 * inertia_per_kg_m2};
     body.AddTorque(unreal_torque<fake::DVector>({1, 1, 1}));
-    body.advance(1.0);
-    CHECK(close(body.spin.plain(), {1, 0.5, 0.25}, 1e-6));
+    // For a moment only: once it spins, it also has gyroscopic torques.
+    body.advance(1e-3);
+    CHECK(close(body.spin.plain(), {1e-3, 0.5e-3, 0.25e-3}, 1e-8));
 }
 
 TEST_CASE("A force at a distance gives the same torque whichever units it is worked out in") {

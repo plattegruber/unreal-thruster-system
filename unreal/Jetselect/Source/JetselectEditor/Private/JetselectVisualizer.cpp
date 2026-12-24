@@ -176,7 +176,7 @@ void FJetselectVisualizer::DrawVisualizationHUD(const UActorComponent* Component
 	const TCHAR* const Names[] = {TEXT("X"), TEXT("Y"), TEXT("Z")};
 	for (int32 Axis = 0; Axis < 3; ++Axis)
 	{
-		Line(FString::Printf(TEXT("%s  push +%.2f / -%.2f m/s2   turn +%.1f / -%.1f deg/s2"), Names[Axis],
+		Line(FString::Printf(TEXT("%s  push +%.3g / -%.3g m/s2   turn +%.3g / -%.3g deg/s2"), Names[Axis],
 			Report.AccelerationPositive[Axis] / 100, Report.AccelerationNegative[Axis] / 100,
 			Report.TurnAccelerationPositive[Axis], Report.TurnAccelerationNegative[Axis]), FLinearColor::White);
 	}

@@ -18,7 +18,7 @@ namespace
 		return State == Chaos::EObjectStateType::Dynamic || State == Chaos::EObjectStateType::Sleeping ? Body : nullptr;
 	}
 
-	std::optional<Target> Resolve(const FJetselectTracked& Tracked, double Time)
+	std::optional<Target> Resolve(const FJetselectTracked& Tracked, double Time, double Dt, SpinWatch& Watch)
 	{
 		if (!Tracked.bValid)
 		{
@@ -34,7 +34,10 @@ namespace
 			{
 				return std::nullopt;
 			}
-			const BodyReading Reading = read_body(*Body);
+			const BodyReading Read = read_body(*Body);
+			Motion Moving = motion_of(Read);
+			Moving.spin = Watch.see(Body, Moving.orientation, Moving.spin, Dt);
+			const BodyReading Reading = with_motion(Read, Moving);
 			Result.body = Reading.state;
 			Result.center_of_mass = Reading.mass.center_of_mass;
 		}
@@ -45,9 +48,9 @@ namespace
 		return Result;
 	}
 
-	Frame ResolveFrame(const FJetselectTracked& Tracked, double Time)
+	Frame ResolveFrame(const FJetselectTracked& Tracked, double Time, double Dt, SpinWatch& Watch)
 	{
-		const std::optional<Target> Found = Resolve(Tracked, Time);
+		const std::optional<Target> Found = Resolve(Tracked, Time, Dt, Watch);
 		return Found ? frame_of(*Found) : Frame();
 	}
 }
@@ -81,17 +84,11 @@ void FJetselectSimCallback::OnPreSimulate_Internal()
 	}
 
 	const double Time = GetSimTime_Internal();
-	const BodyReading Self = read_body(*Body);
 	Targets Seen;
-	Seen.attitude = Resolve(Input->AttitudeTarget, Time);
-	Seen.translation = Resolve(Input->TranslationTarget, Time);
-
-	const jetselect::Wrench Net = fly(Flight, Input->Ship, Self, Input->Order, Seen, ResolveFrame(Input->Frame, Time), Dt);
-	if (Input->bApply)
-	{
-		// Also keeps the body awake, which is why it happens even when the push is zero.
-		push_body<Chaos::FVec3>(*Body, Self.state.orientation, Net);
-	}
+	Seen.attitude = Resolve(Input->AttitudeTarget, Time, Dt, AttitudeSpin);
+	Seen.translation = Resolve(Input->TranslationTarget, Time, Dt, TranslationSpin);
+	const Frame Around = ResolveFrame(Input->Frame, Time, Dt, FrameSpin);
+	fly_body<Chaos::FVec3, FQuat>(Flight, *Body, Input->Ship, Input->Order, Seen, Around, Dt, Input->bApply);
 
 	FJetselectSimOutput& Output = GetProducerOutputData_Internal();
 	Output.bRan = true;

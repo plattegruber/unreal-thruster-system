@@ -10,9 +10,9 @@ commit.
 1. **The Unreal plugin has never run inside Unreal.** It compiles against the 5.9 source. Expect to
    find something on the first build.
 2. **Nothing avoids obstacles.** Ships fly towards the target as if space were empty.
-3. **Very large or slow ships have precision trouble in Unreal.** Today a ship of 10 km or more
-   may stop just short of a dock and never report `arrived`. See [Large ships in
-   Unreal](#large-ships-in-unreal).
+3. **A long ship may make its last turn right beside the station**, if it is allowed to turn by
+   itself. Bring it in by way of a point further out. See [What to expect in
+   flight](#what-to-expect-in-flight).
 4. **Keep speeds in the Unreal scene low.** Move the scene along with your group of ships and leave
    the orbital speed to the world simulator.
 5. **Engines that cannot throttle down stop badly.** Give a ship some small throttled jets.
@@ -33,49 +33,34 @@ commit.
 
 ## Large ships in Unreal
 
-Unreal's physics engine stores speed, turn rate and rotation as 32-bit numbers. Very small changes to
-them are rounded, or lost altogether. Large ships change slowly, so they suffer first. The library
-itself uses 64-bit numbers and does not have this problem outside Unreal.
+Unreal's physics engine works in 64-bit numbers during a step, but stores speed, turn rate and
+rotation as 32-bit ones in between. That rounds off more than a large ship changes in one step. The
+plugin therefore remembers the exact motion of its ship and hands back at each step what the last
+one lost. In a copy of the engine's integration step, stone hulls of 30 to 100 km then docked to
+within 4 mm, and pushes of 0.1 mm/s² worked in full at 7.5 km/s. Real Unreal is still
+to confirm that.
 
-### Slow pushes at high speed
+What remains:
 
-A push is rounded once it is small next to the ship's speed **through the Unreal scene**. At 60 physics
-steps a second:
+- **Only ships flown by the flight computer get this.** With `bApplyForces` off you push the
+  body yourself, and Unreal rounds or drops a push that is small next to the ship's speed through the
+  scene. Nothing warns you. At 60 steps a second, for a push along the direction of travel:
 
-| Ship's acceleration | Pushes can be off by 10 % from | Pushes do nothing from |
-|---|---|---|
-| 0.05 m/s² | 2.6 km/s | 21 km/s |
-| 0.01 m/s² | 2.6 km/s | 5.3 km/s |
-| 0.001 m/s² | 41 m/s | 330 m/s |
-| 0.0001 m/s² | 10 m/s | 41 m/s |
+  | Ship's acceleration | Pushes can be off by 10 % from | Pushes do nothing from |
+  |---|---|---|
+  | 0.05 m/s² | 2.6 km/s | 21 km/s |
+  | 0.01 m/s² | 2.6 km/s | 5.3 km/s |
+  | 0.001 m/s² | 41 m/s | 330 m/s |
+  | 0.0001 m/s² | 10 m/s | 41 m/s |
 
-These are for one push along the direction of travel. The error comes in steps, so it does not grow
-evenly. At 120 steps a second the speeds are half of these, and at 30 they are double.
-
-**Nothing warns you today:** the report says `Ok` while the ship does not move. Keep the scene
-slow. `ReferenceFrame` makes orders convenient in a moving frame but does not bring the lost
-digits back.
-
-### Slow turns
-
-Below a turn rate of about 3.5 millionths of a radian a second at 60 steps a second (7 at 120, 1.8
-at 30), Unreal does not turn the body at all, although it still reports the rate. This happens
-at any speed through the scene. The ship ends slightly off its angle. If you dock a point
-far from the centre, that point stays off target and `arrived` never comes:
-
-| Stone hull | Steps a second | Port ends up off by |
-|---|---|---|
-| 10 km, 0.01 m/s² | 120 | 0.56 m |
-| 30 km, 0.01 m/s² | 60 | 0.34 m |
-| 50 km, 0.005 m/s² | 60 | 4.3 m |
-| 100 km, 0.01 m/s² | 60 | 2.1 m |
-
-Until this is fixed, for such ships:
-
-- Do not wait for `arrived` alone. Finish docking yourself once the port is close enough.
-- Use wider tolerances for position **and** velocity, because the phantom turn rate also
-  shows up as speed at the port.
-- Run physics at 30 steps a second rather than 120. That makes the error smaller but does not remove it.
+  At 120 steps a second the speeds are half of these, and at 30 they are double.
+- **A body that turns slower than about 0.0002 degrees a second may stand still** in Unreal while
+  it reports that rate, if no flight computer flies it. The plugin notices when such a body is
+  a target or the `ReferenceFrame`. Your own code that reads the rate does not.
+- **If something else pushes the ship** at every step, such as a joint, the plugin starts afresh each
+  time from what Unreal stored, rounding included. Your own gravity does not do that if you tell
+  the plugin about it in `ExternalAcceleration`.
+- Keep the scene slow all the same, for everything else in it.
 
 ## Which ships fly badly
 
@@ -110,8 +95,13 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
 ## What to expect in flight
 
 - `time_to_go` is an estimate. With `Attitude::automatic` it leaves out sideways motion.
-- With `Attitude::automatic`, the heading you prefer is only taken up when the main engine is no longer
-  needed. That can be never if the target keeps speeding up.
+- With `Attitude::automatic` (`bTurnToBurn` in the plugin), the heading you prefer is only taken up when
+  the main engine is no longer needed. That can be never if the target keeps speeding up.
+- **For the same reason a ship can reach the dock facing the wrong way, and swing its whole hull round
+  beside the station.** In a test, ships of 400 m and 2 km still had to turn by 180 degrees
+  there. Fly to a point more than a hull length out first. When the ship is there and has the docking
+  attitude, order the last stretch with that attitude as a fixed goal, without automatic. In
+  the same test nothing was left to turn near the station, and the trip took 40 % longer.
 - Passing through a waypoint puts the place first and the speed second. It is often no faster than
   stopping there.
 - Swivelling thrusters miss about 1 in 500 requests they could have met. The report shows it.
@@ -124,8 +114,7 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
   on a Mac, engine versions other than 5.9, networking, and ships of many kilometres as real bodies.
 - **Fast-forward does not work by itself.** By default Unreal gives physics at most 1/30 s per
   frame, so at high time dilation ships fall behind the game clock. The same happens below 30 frames
-  a second. Raise **Max Physics Delta Time** (1 s at most). This comes from reading the
-  engine's source.
+  a second. See [Physics settings](unreal-setup.md#physics-settings-worth-knowing).
 - **Waypoint routes** are only in the C++ library, not in the plugin.
 - **Networking:** give orders on the server. Physics prediction with resimulation is not supported.
 - **One flight computer per body.** Two would fight.
@@ -140,23 +129,6 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
   threads have room on Windows and Linux. Check your own threads and other platforms.
 
 [Costs](api.md#costs) has the full tables.
-
-## Known bugs
-
-Found in review, in this version, and being worked on:
-
-- **Large ships in Unreal** never reporting `arrived`, and lost pushes going unreported, as above.
-- **Docking with a station that spins slowly in place** in Unreal can waste a lot of propellant and make
-  `arrived` flicker: a port 2 km from the centre cost 17 times as much in one test. It happens when
-  the station simulates physics, its centre of mass is at the actor's origin and it turns slower
-  than about 0.012 rad/s.
-- **A target moved by code** counts as standing still in Unreal when more than half a second of game
-  time passes between its moves, for instance when fast-forwarding.
-- **The table in the editor** shows zeros for large or slow ships. Use `GetLayoutReport` instead.
-- **`Objective::MinimumFuel`** can use several times the least thrust on ships that cannot push or
-  turn along some axis.
-- **Asking for more than the ship can do**, with raw force and torque orders, can lose most of the
-  force when thruster directions come from 32-bit rotations.
 
 ## A bug in Visual Studio's compiler
 

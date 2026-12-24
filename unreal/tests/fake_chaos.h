@@ -38,6 +38,7 @@ struct Quaternion {
                 static_cast<double>(Z)};
     }
 };
+using DQuat = Quaternion<double>;
 using FQuat = Quaternion<float>;
 
 class Body {
@@ -60,32 +61,42 @@ public:
     FVector I() const { return moments; }
     DVector CenterOfMass() const { return center; }
     FQuat RotationOfMass() const { return mass_rotation; }
-    void AddForce(const DVector& f) { force_ = force_ + f.plain(); }
-    void AddTorque(const DVector& t) { torque_ = torque_ + t.plain(); }
+    void SetX(const DVector& x) { position = x; }
+    void SetR(const DQuat& r) { orientation = FQuat(r.plain()); }
 
-    // Like Chaos: velocity first, then position, all in centimetres. Includes the gyroscopic
-    // torque that ConfigureBodyForSpace turns on.
+    // Turned into accelerations at once, with the inverse mass and inertia that Chaos keeps.
+    void AddForce(const DVector& f) {
+        acceleration_ = acceleration_ + f.plain() * static_cast<double>(1 / mass);
+    }
+    void AddTorque(const DVector& t) {
+        const jetselect::Quat q = normal(orientation.plain()) * normal(mass_rotation.plain());
+        const jetselect::Vec3 inverse =
+            FVector(1 / moments.X, 1 / moments.Y, 1 / moments.Z).plain();
+        const jetselect::Vec3 a = rotate(conjugate(q), t.plain());
+        spin_up_ = spin_up_ +
+                   rotate(q, {a.x * inverse.x, a.y * inverse.y, a.z * inverse.z});
+    }
+
+    // What Chaos does in FPBDRigidsEvolutionGBF::Integrate: everything in double precision,
+    // velocity first, then the gyroscopic part that ConfigureBodyForSpace turns on, then position.
+    // Only what is left at the end is rounded.
     void advance(double dt) {
         using namespace jetselect;
         const Quat q = normal(orientation.plain());
         const Vec3 center_position = position.plain() + rotate(q, center.plain());
-        const Vec3 v = velocity.plain() + force_ * (dt / static_cast<double>(mass));
-
+        const Vec3 v = velocity.plain() + acceleration_ * dt;
         const Quat to_world = q * normal(mass_rotation.plain());
-        const Vec3 w = rotate(conjugate(to_world), spin.plain());
-        const Vec3 t = rotate(conjugate(to_world), torque_);
-        const Vec3 i = moments.plain();
-        const Vec3 momentum{i.x * w.x, i.y * w.y, i.z * w.z};
-        const Vec3 net = t - cross(w, momentum);
-        const Vec3 next = rotate(to_world, w + Vec3{net.x / i.x, net.y / i.y, net.z / i.z} * dt);
+        const Vec3 w = rotate(
+            to_world, coasting(rotate(conjugate(to_world), spin.plain() + spin_up_ * dt), dt));
 
-        const Quat turned = normal(Quat::from_rotation_vector(next * dt) * q);
-        orientation = FQuat(turned);
+        const Quat rate = Quat{0, w.x * dt / 2, w.y * dt / 2, w.z * dt / 2} * q;
+        orientation = FQuat(normal({q.w + rate.w, q.x + rate.x, q.y + rate.y, q.z + rate.z}));
         velocity = FVector(v);
-        spin = FVector(next);
+        spin = FVector(w);
+        const Quat turned = normal(orientation.plain());
         position = DVector(center_position + v * dt - rotate(turned, center.plain()));
-        force_ = {};
-        torque_ = {};
+        acceleration_ = {};
+        spin_up_ = {};
     }
 
     static jetselect::Quat normal(const jetselect::Quat& q) {
@@ -94,8 +105,23 @@ public:
     }
 
 private:
-    jetselect::Vec3 force_{};   // kg cm/s^2, world
-    jetselect::Vec3 torque_{};  // kg cm^2/s^2, world
+    // One Newton step of I (w - start) + dt w x I w = 0, in the frame of the moments.
+    jetselect::Vec3 coasting(jetselect::Vec3 start, double dt) const {
+        using jetselect::Vec3;
+        const Vec3 i = moments.plain(), s = start * dt;
+        const Vec3 momentum{i.x * s.x, i.y * s.y, i.z * s.z};
+        const Vec3 off = cross(start, momentum);
+        // The columns of the derivative.
+        const Vec3 x{i.x, s.z * i.x - momentum.z, momentum.y - s.y * i.x};
+        const Vec3 y{momentum.z - s.z * i.y, i.y, s.x * i.y - momentum.x};
+        const Vec3 z{s.y * i.z - momentum.y, momentum.x - s.x * i.z, i.z};
+        const double volume = dot(x, cross(y, z));
+        return start - Vec3{dot(cross(y, z), off), dot(cross(z, x), off), dot(cross(x, y), off)} *
+                           (1 / volume);
+    }
+
+    jetselect::Vec3 acceleration_{};  // cm/s^2, world
+    jetselect::Vec3 spin_up_{};       // rad/s^2, world
 };
 
 }  // namespace fake
