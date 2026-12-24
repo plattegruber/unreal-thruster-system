@@ -13,19 +13,27 @@ int main() {
         .translation = js::Translation::velocity({.velocity = {0, 7.5, 0}}),
     };
 
-    const js::BodyState state{};  // your physics engine fills this in every tick
+    js::BodyState state{};  // your physics engine keeps this
     js::Memory memory{};
     const double dt = 1.0 / 60.0;
 
-    for (int tick = 0; tick < 3; ++tick) {
+    std::printf(" time   angle left   speed error   status\n");
+    for (int tick = 0; tick <= 60 * 120; ++tick) {
         const js::StepResult result = js::step(ship, state, command, memory, dt);
         memory = result.memory;
 
-        for (std::size_t i = 0; i < result.thrusters.size(); ++i) {
-            // apply_force(ship.thrusters[i].position, result.thrusters[i].force);
-            // set_plume(i, result.thrusters[i].throttle);
+        // Here you would push at ship.thrusters[i].position with result.thrusters[i].force, and
+        // set the plume from result.thrusters[i].throttle.
+        move(state, ship, result, dt);
+
+        const js::Report& report = result.report;
+        const bool there = report.attitude.arrived && report.translation.arrived;
+        if (tick % 600 == 0 || there) {
+            std::printf("%4.0f s %8.2f deg %9.3f m/s   %s\n", tick * dt,
+                        report.attitude.error / js::pi * 180, report.translation.rate_error,
+                        js::describe(report.status));
         }
-        std::printf("tick %d: %zu thrusters, status: %s\n", tick, result.thrusters.size(),
-                    js::describe(result.report.status));
+        if (there) return 0;
     }
+    return 1;
 }

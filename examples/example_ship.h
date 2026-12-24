@@ -2,6 +2,8 @@
 // Forward is +z.
 #pragma once
 
+#include <cmath>
+
 #include "jetselect/jetselect.h"
 
 inline jetselect::Ship make_tug() {
@@ -24,4 +26,28 @@ inline jetselect::Ship make_tug() {
         }
     }
     return ship;
+}
+
+// Stands in for your physics engine: applies every thruster's force where the thruster is, and
+// moves the ship on by one tick. Simple and good enough for these examples, whose ships have a
+// centre of mass at the origin and an inertia tensor without off-diagonal entries.
+inline void move(jetselect::BodyState& state, const jetselect::Ship& ship,
+                 const jetselect::StepResult& result, double dt) {
+    using namespace jetselect;
+    Vec3 force{}, torque{};
+    for (std::size_t i = 0; i < ship.thrusters.size(); ++i) {
+        force = force + result.thrusters[i].force;
+        torque = torque + cross(ship.thrusters[i].position, result.thrusters[i].force);
+    }
+    const Vec3 rate = rotate(conjugate(state.orientation), state.angular_velocity);
+    const Mat3& inertia = ship.body.inertia;
+    const Vec3 rest = torque - cross(rate, inertia * rate);
+    const Vec3 spin_up{rest.x / inertia(0, 0), rest.y / inertia(1, 1), rest.z / inertia(2, 2)};
+
+    state.velocity = state.velocity + rotate(state.orientation, force) * (dt / ship.body.mass);
+    state.position = state.position + state.velocity * dt;
+    state.angular_velocity = rotate(state.orientation, rate + spin_up * dt);
+    const Quat q = Quat::from_rotation_vector(state.angular_velocity * dt) * state.orientation;
+    const double size = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+    state.orientation = {q.w / size, q.x / size, q.y / size, q.z / size};
 }

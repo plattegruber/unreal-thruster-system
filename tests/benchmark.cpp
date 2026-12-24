@@ -1,11 +1,12 @@
-// How long allocate() and friends take. Configure with -DJETSELECT_BUILD_BENCHMARKS=ON and
+// How long step(), allocate() and friends take. Configure with -DJETSELECT_BUILD_BENCHMARKS=ON and
 // -DCMAKE_BUILD_TYPE=Release, then run jetselect_benchmark on a quiet machine.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <vector>
 
-#include "random_ships.h"
+#include "../examples/example_ship.h"
+#include "control_ships.h"
 
 using namespace test;
 
@@ -78,7 +79,61 @@ static void run(Style style, const char* style_name, int thrusters) {
     analysis.print("analyze");
 }
 
+// Boxes with three jets on every corner, one inside the other, and a main engine if asked.
+static Ship nested_boxes(int boxes, bool engine) {
+    Ship ship;
+    for (int i = 0; i < boxes; ++i) {
+        const double size = 1.0 - 0.1 * i;
+        const Ship box = box_ship(10'000, Vec3{2, 2, 6} * size, 500,
+                                  Mat3::diagonal(1.3e5, 1.3e5, 3e4));
+        ship.body = box.body;
+        for (const Thruster& t : box.thrusters) ship.thrusters.push_back(t);
+    }
+    if (engine) {
+        ship.thrusters.push_back(
+            {.position = {0, 0, -6}, .direction = {0, 0, 1}, .max_thrust = 300'000});
+    }
+    return ship;
+}
+
+// A whole trip with a turn, from one tick to the next.
+static void fly(const char* name, const Ship& ship, bool automatic) {
+    Samples samples;
+    const Attitude heading =
+        Attitude::orientation({.orientation = Quat::from_axis_angle({1, 2, 3}, 2)});
+    const Command command{
+        .attitude = automatic ? Attitude::automatic({.preferred = heading}) : heading,
+        .translation = Translation::go_to({.target = {.position = {300, 200, -1'000}}})};
+    BodyState state{.angular_velocity = {0.01, 0.02, -0.01}};
+    Memory memory;
+    for (int tick = 0; tick < 3600; ++tick) {
+        StepResult result;
+        samples.add([&] {
+            result = step(ship, state, command, memory, dt);
+            return result.report.force_fraction;
+        });
+        memory = result.memory;
+        move(state, ship, result, dt);
+    }
+    samples.print(name);
+}
+
+static void fly_all(int boxes) {
+    const Ship ship = nested_boxes(boxes, true);
+    Ship gimbaled = ship, pulsed = ship;
+    gimbaled.thrusters[ship.thrusters.size() - 1].gimbal = Gimbal::cone(0.14, 0.35);
+    for (std::size_t i = 0; i + 1 < ship.thrusters.size(); ++i) {
+        pulsed.thrusters[i].throttling = Throttling::OnOff;
+    }
+    std::printf("Flying with %zu thrusters\n", ship.thrusters.size());
+    fly("step, go_to", ship, false);
+    fly("step, automatic", ship, true);
+    fly("the same, gimbaled engine", gimbaled, true);
+    fly("the same, on/off jets", pulsed, true);
+}
+
 int main() {
+    for (const int boxes : {1, 2, 5}) fly_all(boxes);
     for (const int thrusters : {8, 16, 32, 64, 128}) {
         run(Style::Mirrored, "Symmetric ship", thrusters);
         run(Style::Scattered, "Scattered ship", thrusters);

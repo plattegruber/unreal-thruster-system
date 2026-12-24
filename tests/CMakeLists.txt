@@ -24,10 +24,12 @@ add_executable(jetselect_tests
   test_gimbal_control.cpp
   test_guidance.cpp
   test_math.cpp
+  test_missions.cpp
   test_no_allocation.cpp
   test_onoff_allocate.cpp
   test_onoff_control.cpp
   test_sim.cpp
+  test_passing.cpp
   test_solver.cpp
   test_validate.cpp)
 target_link_libraries(jetselect_tests PRIVATE

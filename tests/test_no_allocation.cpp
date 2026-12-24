@@ -7,6 +7,11 @@
 
 #include "random_ships.h"
 
+#if defined(__GNUC__) && !defined(__clang__)
+// With a sanitizer GCC sees free() called on what came from new, and misses that this new is ours.
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+
 static long allocation_count = 0;
 
 static void* counted(std::size_t size) {
