@@ -26,8 +26,10 @@ docking with a spinning station and following routes, with fixed, swivelling and
 on ships of up to 100 km. They run on GCC, Clang, AppleClang and MSVC.
 
 It has not flown in a real game yet. The Unreal plugin compiles against the source of Unreal Engine
-5.9, but nobody has run it in the editor so far. Its limits are listed under
-[what to expect](docs/api.md#what-to-expect-from-the-controller).
+5.9, but nobody has run it in the editor so far.
+
+**Read the [known limitations](docs/limitations.md) before you build on it**, above all if your ships
+are very large or you use Unreal.
 
 ## Use it
 
@@ -50,6 +52,7 @@ The tests download Catch2. Use `-DJETSELECT_BUILD_TESTS=OFF` to build without it
 
 ## Where to look
 
+- [docs/limitations.md](docs/limitations.md): what it does not do, and what may surprise you
 - [docs/api.md](docs/api.md): the API, its conventions, guarantees, limits and costs
 - [examples/](examples): seven short programs that fly, one per use
 - [docs/unreal-setup.md](docs/unreal-setup.md): install the plugin and fly a first ship

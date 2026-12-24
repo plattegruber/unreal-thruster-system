@@ -23,6 +23,9 @@ It is written to compile on 5.4 and later, but only 5.9 was checked. The plugin 
 itself. Your own code may use an older standard, unless it includes the headers of `JetselectCore`. If it fails to compile, or
 does something odd, the exact message is the most useful thing you can send back.
 
+The [known limitations](limitations.md) are worth reading before you start, above all for ships of
+many kilometres.
+
 ## Install
 
 You need a project that can compile C++, and Python 3.8 or newer for the packaging script.
@@ -132,7 +135,7 @@ For a nozzle that swivels, attach its mesh to the thruster component, and set th
 | It drifts sideways while turning | The thrusters cannot make a pure turn. The yellow lines say which way. |
 | It creeps to a halt when it should drift | Something still damps it, or another component sets its velocity. |
 | It shakes near its goal | Another system is also pushing it, or `MinThrust` is high for the mass. On/off thrusters always pulse a little. |
-| It moves in jumps at high speed | Single precision in Chaos, see Limits in [unreal-api.md](unreal-api.md). |
+| It moves in jumps at high speed, or a big ship does not respond or never arrives | Rounding in Unreal's physics, see [Large ships in Unreal](limitations.md#large-ships-in-unreal). |
 | `unresolved external` or `DLLIMPORT` errors when building | The core was not packaged, or your module lacks `JetselectCore` in its `.Build.cs`. |
 
 ## What to report back

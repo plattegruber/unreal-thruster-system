@@ -3,6 +3,8 @@
 Include `jetselect/jetselect.h` for everything, or the individual headers listed below.
 The headers hold the field-by-field reference; this page is the tour.
 
+What may surprise you is collected in [known limitations](limitations.md).
+
 ## What the library owns, and what it does not
 
 | Layer | Owns | Who |

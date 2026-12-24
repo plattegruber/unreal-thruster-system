@@ -144,10 +144,9 @@ axis, with warnings in yellow.
 ## Limits
 
 - **Precision.** Chaos stores rotation, velocity and inertia in single precision, whatever the
-  plugin does. At 7.5 km/s a stored velocity moves in steps of about 0.06 cm/s. If your ships
-  really move that fast through the world, fine manoeuvres will be rough. `ReferenceFrame`
-  makes commands convenient there but cannot bring the lost digits back. Keeping the scene
-  itself slow can.
+  plugin does. Small pushes on a fast ship, and very slow turns, are rounded or lost altogether.
+  Large ships suffer first: they may not respond, or never report `arrived`. The numbers and what
+  to do are under [Large ships in Unreal](limitations.md#large-ships-in-unreal).
 - **Networking.** Orders replicate from the server, so give them there. Each machine then flies
   the body itself if it simulates there. Where it does not, outputs stay at zero. Chaos
   resimulation (network physics prediction) is not supported: the solver's memory is not
