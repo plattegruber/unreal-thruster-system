@@ -666,29 +666,56 @@ void choose_pulses(const Job& job, const Solution& average, Pulses& pulses) {
     }
 
     // Change one's mind about whichever thruster helps most, until none does.
+    const auto gain = [&](std::size_t i) {
+        if (!open[i]) return -infinity;
+        const double cap = job.layout.cap[i], change = pulses.fires[i] ? 1 : -1;
+        if (change < 0 && pulses.owed[i] <= 0) return -infinity;
+        return -2 * product(debt, job.layout.column[i]) * cap * change - size[i] * cap * cap -
+               fairness * cap * cap * (2 * pulses.owed[i] * change + 1);
+    };
+    const auto flip = [&](std::size_t i) {
+        const double change = pulses.fires[i] ? 1 : -1;
+        pulses.fires[i] = !pulses.fires[i];
+        pulses.owed[i] += change;
+        for (std::size_t r = 0; r < 6; ++r) {
+            debt[r] += job.layout.column[i][r] * job.layout.cap[i] * change;
+        }
+    };
+    std::size_t pair_searches = 0;
     for (std::size_t flips = 0; flips < 2 * count; ++flips) {
-        std::size_t best = count;
+        std::array<double, max_thrusters> alone{};
+        std::size_t best = count, partner = count;
         double best_gain = 0;
         for (std::size_t i = 0; i < count; ++i) {
-            if (!open[i]) continue;
-            const double change = pulses.fires[i] ? 1 : -1;
-            const double cap = job.layout.cap[i], owed = pulses.owed[i];
-            if (change < 0 && owed <= 0) continue;
-            const double along = product(debt, job.layout.column[i]);
-            const double cost = 2 * along * cap * change + size[i] * cap * cap +
-                                fairness * cap * cap * (2 * owed * change + 1);
-            if (-cost > best_gain + 1e-9 * cap * cap) {
+            const double cap = job.layout.cap[i];
+            alone[i] = gain(i);
+            if (alone[i] > best_gain + 1e-9 * cap * cap) {
                 best = i;
-                best_gain = -cost;
+                best_gain = alone[i];
+            }
+        }
+        if (best == count && pair_searches < 8) {
+            // Two that only make sense together, such as a couple.
+            ++pair_searches;
+            for (std::size_t i = 0; i < count; ++i) {
+                if (!(alone[i] > -infinity)) continue;
+                for (std::size_t j = i + 1; j < count; ++j) {
+                    if (!(alone[j] > -infinity)) continue;
+                    const double both = job.layout.cap[i] * job.layout.cap[j];
+                    const double same_way = pulses.fires[i] == pulses.fires[j] ? 1 : -1;
+                    const double overlap = product(job.layout.column[i], job.layout.column[j]);
+                    const double pair = alone[i] + alone[j] - 2 * same_way * both * overlap;
+                    if (pair > best_gain + 1e-9 * both) {
+                        best = i;
+                        partner = j;
+                        best_gain = pair;
+                    }
+                }
             }
         }
         if (best == count) break;
-        const double change = pulses.fires[best] ? 1 : -1;
-        pulses.fires[best] = !pulses.fires[best];
-        pulses.owed[best] += change;
-        for (std::size_t r = 0; r < 6; ++r) {
-            debt[r] += job.layout.column[best][r] * job.layout.cap[best] * change;
-        }
+        flip(best);
+        if (partner < count) flip(partner);
     }
     for (std::size_t i = 0; i < count; ++i) {
         pulses.owed[i] =
@@ -705,8 +732,9 @@ void steady_the_pulses(Job& job, const Pulses& pulses, const Values& least, Boun
     for (std::size_t i = 0; i < job.layout.count; ++i) {
         if (!pulses.on_off[i]) {
             // Whatever has been decided about firing stays.
-            if (least[i] > 0 && solution.x[i] > 0) bounds.lower[i] = larger(bounds.lower[i], least[i]);
-            if (least[i] > 0 && solution.x[i] <= 0) bounds.upper[i] = 0;
+            const bool on = solution.x[i] > 0;
+            if (least[i] > 0 && on) bounds.lower[i] = larger(bounds.lower[i], least[i]);
+            if (least[i] > 0 && !on) bounds.upper[i] = 0;
             any_other = any_other || bounds.upper[i] > bounds.lower[i];
             continue;
         }
