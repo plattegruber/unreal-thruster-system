@@ -59,11 +59,11 @@ struct Authority {
 JETSELECT_API Authority authority(const Ship& ship, const Wrench& direction);
 
 // Seconds to turn by `angle` radians about a body axis, from rest to rest.
-// Infinity if the ship cannot; NaN if the input is invalid or, for now, always.
+// Infinity if the ship cannot; NaN if the input is invalid.
 JETSELECT_API double estimate_turn_time(const Ship& ship, Vec3 axis, double angle);
 
 // Seconds to change velocity by `delta_v` (m/s, body frame) without turning.
-// Infinity if the ship cannot; NaN if the input is invalid or, for now, always.
+// Infinity if the ship cannot; NaN if the input is invalid.
 JETSELECT_API double estimate_velocity_change_time(const Ship& ship, Vec3 delta_v);
 
 }  // namespace jetselect

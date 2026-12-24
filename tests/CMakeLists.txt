@@ -12,13 +12,23 @@ FetchContent_MakeAvailable(Catch2)
 
 add_executable(jetselect_tests
   sim.cpp
+  test_allocate.cpp
+  test_allocate_oracle.cpp
+  test_allocate_properties.cpp
+  test_analysis.cpp
   test_api_contract.cpp
   test_guidance.cpp
   test_math.cpp
+  test_no_allocation.cpp
   test_sim.cpp
+  test_solver.cpp
   test_validate.cpp)
 target_link_libraries(jetselect_tests PRIVATE
   jetselect::jetselect jetselect_warnings Catch2::Catch2WithMain)
+# Some tests look at the solvers directly.
+target_include_directories(jetselect_tests PRIVATE ${PROJECT_SOURCE_DIR}/core/src)
+target_compile_definitions(jetselect_tests PRIVATE
+  JETSELECT_ORACLE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/oracle/cases.txt")
 list(APPEND CMAKE_MODULE_PATH ${Catch2_SOURCE_DIR}/extras)
 include(Catch)
 catch_discover_tests(jetselect_tests)
@@ -37,10 +47,14 @@ add_library(jetselect_header_checks OBJECT ${header_checks})
 target_link_libraries(jetselect_header_checks PRIVATE jetselect::jetselect jetselect_strict)
 
 # Unreal merges source files into one. Make sure ours survive that.
-add_library(jetselect_unity_check OBJECT
-  ${PROJECT_SOURCE_DIR}/core/src/analysis.cpp
-  ${PROJECT_SOURCE_DIR}/core/src/guidance.cpp
-  ${PROJECT_SOURCE_DIR}/core/src/step.cpp
-  ${PROJECT_SOURCE_DIR}/core/src/validate.cpp)
-set_target_properties(jetselect_unity_check PROPERTIES UNITY_BUILD ON)
+add_library(jetselect_unity_check OBJECT ${JETSELECT_SOURCES})
+set_target_properties(jetselect_unity_check PROPERTIES
+  UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0)  # 0: all in one
 target_link_libraries(jetselect_unity_check PRIVATE jetselect::jetselect jetselect_strict)
+
+# Timings, printed rather than checked. Build in Release and run it by hand.
+if(JETSELECT_BUILD_BENCHMARKS)
+  add_executable(jetselect_benchmark benchmark.cpp)
+  target_include_directories(jetselect_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/core/src)
+  target_link_libraries(jetselect_benchmark PRIVATE jetselect::jetselect jetselect_warnings)
+endif()

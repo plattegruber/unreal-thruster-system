@@ -112,18 +112,32 @@ orbital period. Orbital transfers belong to the world simulator.
 
 ## Guarantees
 
-These are the contract for the finished library. Those marked ✓ are tested today.
+All of these are tested, on thousands of random ships where that makes sense.
 
-- ✓ Thrust is always within `[0, max_thrust]`, even if the solver stops early.
-- ✓ Bad input switches every thruster off and reports `InvalidInput`.
-- ✓ Results depend only on the arguments; the same binary gives the same bits.
-- ✓ No exceptions and no RTTI. The library never allocates memory or keeps shared state, so
-  it is safe from any thread. (By construction; there is no allocation test yet.)
+- Thrust is always within `[0, max_thrust]`, even if the solver stops early.
+- Bad input switches every thruster off and reports `InvalidInput`.
+- Results depend only on the arguments; the same binary gives the same bits.
+- No exceptions, no RTTI, no memory allocation and no shared state, so the library is safe
+  from any thread.
 - A `Disabled` thruster outputs zero and a `StuckOn` thruster outputs its maximum.
-- If the request is attainable, `achieved` equals `requested` within tolerance.
+- If the request is attainable, `achieved` equals `requested` to within a millionth.
 - If it is not, `Settings::priority` decides what gives way and the report says by how much.
+  A part that no thruster can produce is left out; the rest is still delivered.
+
+## What to expect at the limits
+
+- `TorqueFirst` and `ForceFirst` are strict: the important half gets as close as physics
+  allows, whatever that costs the other half. A lone engine 1 mm off centre with nothing to
+  balance it stays off under `TorqueFirst`. Use `Balanced`, or fix the layout.
+- `min_thrust` turns allocation into a puzzle with no quick exact answer. The library finds
+  a good choice of thrusters, not always the best, and sticks to it until another is clearly
+  better.
+- `analyze` and `authority` ignore `min_thrust`, `max_throttle_rate` and gimbals.
 
 ## Capacity
 
 `JETSELECT_MAX_THRUSTERS` (default 128) fixes the size of every list. Every file in a
 program must agree on it; the CMake cache variable of the same name takes care of that.
+
+At the default capacity `step` needs about 120 KB of stack. Lower the capacity if you call
+it from threads with small stacks.

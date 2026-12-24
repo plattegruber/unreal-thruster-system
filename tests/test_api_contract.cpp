@@ -1,4 +1,4 @@
-// Promises that hold for the stubs today and must still hold once the solver exists.
+// Promises of the public API that hold whatever the solver and controller do inside.
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
 #include <type_traits>

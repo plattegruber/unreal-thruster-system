@@ -1,0 +1,432 @@
+// Things that must hold for every ship and every request, checked on thousands of random
+// ones of every size.
+#include <algorithm>
+#include <catch2/catch_test_macros.hpp>
+#include <vector>
+
+#include "random_ships.h"
+
+using namespace test;
+
+static const double dt = 1.0 / 60.0;
+
+static const Priority priorities[] = {Priority::TorqueFirst, Priority::ForceFirst,
+                                      Priority::Balanced};
+
+static double largest_difference(const Allocation& a, const Allocation& b, const Ship& ship) {
+    double worst = 0;
+    for (std::size_t i = 0; i < ship.thrusters.size(); ++i) {
+        worst = std::fmax(worst, std::abs(a.thrusters[i].thrust - b.thrusters[i].thrust) /
+                                     ship.thrusters[i].max_thrust);
+    }
+    return worst;
+}
+
+// Reports only what fails, which keeps thousands of checks fast.
+#define EXPECT(condition) \
+    do {                  \
+        if (!(condition)) FAIL_CHECK(#condition); \
+    } while (false)
+
+static void check_consistent(const Ship& ship, const Wrench& request, const Allocation& a) {
+    EXPECT(a.thrusters.size() == ship.thrusters.size());
+    std::vector<double> thrust;
+    for (std::size_t i = 0; i < ship.thrusters.size(); ++i) {
+        const ThrusterOutput& o = a.thrusters[i];
+        EXPECT(o.thrust >= 0);
+        EXPECT(o.thrust <= ship.thrusters[i].max_thrust);
+        EXPECT(length(o.force) <= ship.thrusters[i].max_thrust * (1 + 1e-15));
+        EXPECT(o.throttle >= 0 && o.throttle <= 1);
+        thrust.push_back(o.thrust);
+    }
+    EXPECT(relative_distance(ship, wrench_of(ship, thrust), a.achieved) < 1e-13);
+    EXPECT(a.force_fraction >= 0 && a.force_fraction <= 1);
+    EXPECT(a.torque_fraction >= 0 && a.torque_fraction <= 1);
+    const double miss = relative_distance(ship, request, a.achieved);
+    if (a.status == Status::Ok) {
+        EXPECT(miss < 1.1e-6 * (1 + relative_distance(ship, request, {})));
+        EXPECT(a.force_fraction == 1);
+        EXPECT(a.torque_fraction == 1);
+    }
+    EXPECT(a.status != Status::IterationLimit);
+    EXPECT(a.status != Status::InvalidInput);
+}
+
+TEST_CASE("property: attainable requests are met exactly, on every kind of ship") {
+    // Thrusters on one ship may differ in size by up to a factor of a million.
+    for (int i = 0; i < 6000; ++i) {
+        INFO("ship " << i);
+        Random random(1'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random, 2.0 * random.below(4));
+        ship.settings.priority = priorities[random.below(3)];
+        const double scale = random.below(2) == 0 ? 1 : random.power_of_ten(-6, 0);
+        const Wrench request = attainable_wrench(random, ship, scale);
+
+        const Allocation a = allocate(ship, request, {}, dt);
+        check_consistent(ship, request, a);
+        EXPECT(a.status == Status::Ok);
+        EXPECT(relative_distance(ship, request, a.achieved) < 1e-9 * scale);
+    }
+}
+
+TEST_CASE("property: impossible requests still give a sound answer") {
+    int saturated = 0, underactuated = 0;
+    for (int i = 0; i < 4000; ++i) {
+        INFO("ship " << i);
+        Random random(2'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random, 2.0 * random.below(3));
+        ship.settings.priority = priorities[random.below(3)];
+        const Wrench request = any_wrench(random, ship, random.power_of_ten(-3, 3));
+        const Allocation a = allocate(ship, request, {}, dt);
+        check_consistent(ship, request, a);
+        saturated += a.status == Status::Saturated;
+        underactuated += a.status == Status::Underactuated;
+    }
+    CHECK(saturated > 500);
+    CHECK(underactuated > 500);
+}
+
+// How much closer to the request could any other thrusts get, at most? Adds up what each
+// thruster could still gain along the missing part by itself. The set of attainable wrenches
+// is convex, so nothing can beat that sum, and at the closest point it is zero. As a share
+// of the ship's total thrust.
+static double possible_gain(const Ship& ship, const Allocation& a, Vec3 missing,
+                            Vec3 (*effect)(const Thruster&, Vec3 center), double unit) {
+    const Vec3 towards = normalized(missing);
+    double sum = 0;
+    for (std::size_t i = 0; i < ship.thrusters.size(); ++i) {
+        const Thruster& t = ship.thrusters[i];
+        const double gain = dot(effect(t, ship.body.center_of_mass), towards) / unit;
+        sum += gain > 0 ? gain * (t.max_thrust - a.thrusters[i].thrust)
+                        : -gain * a.thrusters[i].thrust;
+    }
+    return sum / total_cap(ship);
+}
+static Vec3 force_effect(const Thruster& t, Vec3) { return normalized(t.direction); }
+static Vec3 torque_effect(const Thruster& t, Vec3 center) {
+    return cross(t.position - center, normalized(t.direction));
+}
+
+TEST_CASE("property: the important half of the request comes as close as physics allows") {
+    int missed = 0;
+    for (int i = 0; i < 4000; ++i) {
+        INFO("ship " << i);
+        Random random(3'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random);
+        const Wrench request = any_wrench(random, ship, random.power_of_ten(-2, 2));
+
+        ship.settings.priority = Priority::TorqueFirst;
+        const Allocation turn = allocate(ship, request, {}, dt);
+        const Vec3 torque_left = request.torque - turn.achieved.torque;
+        if (length(torque_left) > 1e-6 * total_cap(ship) * size_of(ship)) {
+            ++missed;
+            EXPECT(possible_gain(ship, turn, torque_left, torque_effect, size_of(ship)) < 5e-6);
+        }
+
+        ship.settings.priority = Priority::ForceFirst;
+        const Allocation push = allocate(ship, request, {}, dt);
+        const Vec3 force_left = request.force - push.achieved.force;
+        if (length(force_left) > 1e-6 * total_cap(ship)) {
+            ++missed;
+            EXPECT(possible_gain(ship, push, force_left, force_effect, 1) < 5e-6);
+        }
+        // Each priority does at least as well as the other at what it cares about.
+        const double slack = 1e-7 * total_cap(ship);
+        EXPECT(length(force_left) <= length(request.force - turn.achieved.force) + slack);
+        EXPECT(length(torque_left) <=
+               length(request.torque - push.achieved.torque) + slack * size_of(ship));
+    }
+    CHECK(missed > 1000);
+}
+
+TEST_CASE("property: balanced keeps the proportions when the request points somewhere possible") {
+    int scaled = 0;
+    for (int i = 0; i < 3000; ++i) {
+        INFO("ship " << i);
+        Random random(4'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random);
+        ship.settings.priority = Priority::Balanced;
+        const double excess = random.between(1, 20);
+        Wrench request = attainable_wrench(random, ship);
+        request = {.force = request.force * excess, .torque = request.torque * excess};
+        const Allocation a = allocate(ship, request, {}, dt);
+        check_consistent(ship, request, a);
+        if (a.status == Status::Ok) continue;
+        ++scaled;
+        const double share = a.force_fraction;
+        const Wrench expected{.force = request.force * share, .torque = request.torque * share};
+        EXPECT(relative_distance(ship, expected, a.achieved) < 1e-7);
+        EXPECT(share * excess > 1 - 1e-7);
+        // The scale is the largest there is.
+        const double possible = authority(ship, request).scale;
+        EXPECT(std::abs(possible - share) < 1e-7 * possible);
+    }
+    CHECK(scaled > 1500);
+}
+
+TEST_CASE("property: a warm start changes the work, not the answer") {
+    long cold_steps = 0, warm_steps = 0;
+    for (int i = 0; i < 200; ++i) {
+        INFO("ship " << i);
+        Random random(5'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random);
+        ship.settings.priority = priorities[random.below(3)];
+        const Wrench from = attainable_wrench(random, ship);
+        const Wrench to = any_wrench(random, ship, 0.3);
+        Memory memory;
+        for (int k = 0; k <= 60; ++k) {
+            const double s = 0.002 * k;  // slow, like a controller at 60 ticks a second
+            const Wrench request{.force = from.force * (1 - s) + to.force * s,
+                                 .torque = from.torque * (1 - s) + to.torque * s};
+            const Allocation cold = allocate(ship, request, {}, dt);
+            const Allocation warm = allocate(ship, request, memory, dt);
+            EXPECT(largest_difference(cold, warm, ship) < 1e-5);
+            EXPECT(relative_distance(ship, cold.achieved, warm.achieved) < 1e-8);
+            EXPECT(cold.status == warm.status);
+            memory = warm.memory;
+            if (cold.status == Status::Ok) {
+                cold_steps += cold.solver_iterations;
+                warm_steps += warm.solver_iterations;
+            }
+        }
+    }
+    CHECK(warm_steps < cold_steps);
+}
+
+TEST_CASE("property: repeating a request costs almost nothing") {
+    std::vector<int> steps;
+    for (int i = 0; i < 1000; ++i) {
+        Random random(6'000'000u + static_cast<unsigned>(i));
+        const Ship ship = any_ship(random);
+        const Wrench request = attainable_wrench(random, ship, 0.5);
+        const Allocation first = allocate(ship, request, {}, dt);
+        const Allocation again = allocate(ship, request, first.memory, dt);
+        EXPECT(largest_difference(first, again, ship) < 1e-7);
+        steps.push_back(again.solver_iterations);
+    }
+    std::sort(steps.begin(), steps.end());
+    CHECK(steps[steps.size() / 2] <= 3);
+    CHECK(steps[steps.size() * 99 / 100] <= 20);
+}
+
+TEST_CASE("property: small changes in the request make small changes in the thrusts") {
+    // Exactly on the edge of what is possible, the important half of a request can be so
+    // sensitive that a hundred-millionth of it trades against a visible part of the other
+    // half. The solver's own tolerance then shows as a jump. This search homes in on such
+    // spots, so it finds them, but on few ships and never with Priority::Balanced.
+    int jumps = 0;
+    for (int i = 0; i < 500; ++i) {
+        INFO("ship " << i);
+        Random random(7'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random);
+        ship.settings.priority = priorities[random.below(3)];
+        // From nothing, through the edge of what is possible, to far outside.
+        const Wrench far = random.below(2) == 0 ? any_wrench(random, ship, 1)
+                                                : attainable_wrench(random, ship, 3);
+        const auto at = [&](double s) {
+            return allocate(ship, {.force = far.force * s, .torque = far.torque * s}, {}, dt);
+        };
+        // Halve the interval around the biggest jump. A real jump would stay; a steep but
+        // continuous stretch keeps shrinking.
+        double low = 0, high = 1;
+        double jump = 1;
+        for (int k = 0; k < 24 && jump > 1e-4; ++k) {
+            double biggest = -1, best = low;
+            const double width = (high - low) / 4;
+            Allocation before = at(low);
+            for (int part = 0; part < 4; ++part) {
+                const Allocation after = at(low + width * (part + 1));
+                const double difference = largest_difference(before, after, ship);
+                if (difference > biggest) {
+                    biggest = difference;
+                    best = low + width * part;
+                }
+                before = after;
+            }
+            low = best;
+            high = best + width;
+            jump = biggest;
+        }
+        if (jump >= 1e-4) {
+            ++jumps;
+            EXPECT(ship.settings.priority != Priority::Balanced);
+        }
+    }
+    CHECK(jumps <= 5);  // of 500
+}
+
+TEST_CASE("property: the order of the thrusters does not matter") {
+    for (int i = 0; i < 1000; ++i) {
+        INFO("ship " << i);
+        Random random(8'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random);
+        ship.settings.priority = priorities[random.below(3)];
+        ship.settings.objective = random.below(2) == 0 ? Objective::Smooth : Objective::MinimumFuel;
+        const Wrench request = random.below(2) == 0 ? attainable_wrench(random, ship, 0.9)
+                                                    : any_wrench(random, ship, 0.5);
+        std::vector<std::size_t> order(ship.thrusters.size());
+        for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+        for (std::size_t k = order.size(); k > 1; --k) {
+            std::swap(order[k - 1], order[static_cast<std::size_t>(random.below(static_cast<int>(k)))]);
+        }
+        Ship shuffled = ship;
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            shuffled.thrusters[k] = ship.thrusters[order[k]];
+        }
+        const Allocation a = allocate(ship, request, {}, dt);
+        const Allocation b = allocate(shuffled, request, {}, dt);
+        double worst = 0;
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            worst = std::fmax(worst, std::abs(a.thrusters[order[k]].thrust - b.thrusters[k].thrust) /
+                                         shuffled.thrusters[k].max_thrust);
+        }
+        EXPECT(worst < 1e-5);
+    }
+}
+
+TEST_CASE("property: every size of ship behaves the same") {
+    for (int i = 0; i < 500; ++i) {
+        INFO("ship " << i);
+        Random random(9'000'000u + static_cast<unsigned>(i));
+        ShipOptions options{.thrusters = 8 + random.below(24),
+                            .style = static_cast<Style>(random.below(style_count))};
+        const Ship small = random_ship(random, options);
+        const Wrench request = random.below(2) == 0 ? attainable_wrench(random, small)
+                                                    : any_wrench(random, small, 0.5);
+        const Allocation a = allocate(small, request, {}, dt);
+
+        const double force = random.power_of_ten(-3, 10), size = random.power_of_ten(-1, 4);
+        Ship big = small;
+        big.body.mass *= force;
+        big.body.center_of_mass = small.body.center_of_mass * size;
+        for (double& entry : big.body.inertia.m) entry *= force * size * size;
+        for (Thruster& t : big.thrusters) {
+            t.position = t.position * size;
+            t.max_thrust *= force;
+        }
+        const Allocation b = allocate(
+            big, {.force = request.force * force, .torque = request.torque * (force * size)}, {}, dt);
+        EXPECT(a.status == b.status);
+        for (std::size_t k = 0; k < small.thrusters.size(); ++k) {
+            EXPECT(std::abs(a.thrusters[k].throttle - b.thrusters[k].throttle) < 1e-6);
+        }
+    }
+}
+
+TEST_CASE("property: turning the ship and the request together changes nothing") {
+    for (int i = 0; i < 500; ++i) {
+        INFO("ship " << i);
+        Random random(10'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random);
+        ship.settings.priority = priorities[random.below(3)];
+        const Wrench request = random.below(2) == 0 ? attainable_wrench(random, ship)
+                                                    : any_wrench(random, ship, 0.5);
+        const Quat q = Quat::from_axis_angle(random.direction(), random.between(0, pi));
+        Ship turned = ship;
+        turned.body.center_of_mass = rotate(q, ship.body.center_of_mass);
+        for (Thruster& t : turned.thrusters) {
+            t.position = rotate(q, t.position);
+            t.direction = rotate(q, t.direction);
+        }
+        const Allocation a = allocate(ship, request, {}, dt);
+        const Allocation b = allocate(
+            turned, {.force = rotate(q, request.force), .torque = rotate(q, request.torque)}, {}, dt);
+        // Rounding differs between the two, and close to the limit the split between thrusters
+        // is more sensitive to that than the total is.
+        EXPECT(largest_difference(a, b, ship) < 1e-4);
+        const Wrench expected{.force = rotate(q, a.achieved.force),
+                              .torque = rotate(q, a.achieved.torque)};
+        EXPECT(relative_distance(ship, expected, b.achieved) < 1e-9);
+    }
+}
+
+TEST_CASE("property: minimum fuel makes the same wrench with no more thrust") {
+    int cheaper = 0;
+    for (int i = 0; i < 3000; ++i) {
+        INFO("ship " << i);
+        Random random(11'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random, 2.0 * random.below(3));
+        ship.settings.priority = priorities[random.below(3)];
+        const Wrench request = random.below(3) > 0 ? attainable_wrench(random, ship, 0.5)
+                                                   : any_wrench(random, ship, 0.5);
+        const Allocation smooth = allocate(ship, request, {}, dt);
+        ship.settings.objective = Objective::MinimumFuel;
+        const Allocation lean = allocate(ship, request, {}, dt);
+        check_consistent(ship, request, lean);
+        EXPECT(lean.status == smooth.status);
+        EXPECT(relative_distance(ship, smooth.achieved, lean.achieved) < 1e-9);
+        EXPECT(total_thrust(lean) <= total_thrust(smooth) * (1 + 1e-12));
+        cheaper += total_thrust(lean) < 0.99 * total_thrust(smooth);
+    }
+    CHECK(cheaper > 500);
+}
+
+TEST_CASE("property: minimum thrust, throttle rates and failures are always respected") {
+    int ok = 0, total = 0;
+    for (int i = 0; i < 300; ++i) {
+        INFO("ship " << i);
+        Random random(12'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random);
+        ship.settings.priority = priorities[random.below(3)];
+        for (Thruster& t : ship.thrusters) {
+            if (random.below(2) == 0) t.min_thrust = random.between(0, 0.6) * t.max_thrust;
+            if (random.below(3) == 0) t.max_throttle_rate = random.power_of_ten(-1, 2);
+            const int fate = random.below(20);
+            if (fate == 0) t.availability = Availability::Disabled;
+            if (fate == 1) t.availability = Availability::StuckOn;
+        }
+        Memory memory;
+        for (int k = 0; k < 10; ++k) {
+            const Wrench request = attainable_wrench(random, ship, 0.6);
+            const Allocation a = allocate(ship, request, memory, dt);
+            check_consistent(ship, request, a);
+            ++total;
+            ok += a.status == Status::Ok;
+            for (std::size_t j = 0; j < ship.thrusters.size(); ++j) {
+                const Thruster& t = ship.thrusters[j];
+                const double now = a.thrusters[j].thrust, last = memory.thrust[j];
+                if (t.availability == Availability::Disabled) {
+                    EXPECT(now == 0);
+                } else if (t.availability == Availability::StuckOn) {
+                    EXPECT(now == t.max_thrust);
+                } else {
+                    EXPECT(now == 0 || now >= t.min_thrust);
+                    const double change = t.max_throttle_rate * dt * t.max_thrust * (1 + 1e-9);
+                    // Lighting up and shutting down may jump past the forbidden gap.
+                    EXPECT(now <= std::fmax(last + change, t.min_thrust));
+                    EXPECT(now >= last - change || last - change <= t.min_thrust);
+                }
+            }
+            memory = a.memory;
+        }
+    }
+    CHECK(ok > 0);
+    CHECK(ok < total);
+}
+
+TEST_CASE("property: thrusters with a minimum do not flicker while the request drifts") {
+    // Counts how often thrusters light up or go out along a slow, smooth drift. Some must,
+    // as the request changes; lighting up and going out by turns would give hundreds.
+    int most = 0;
+    for (int i = 0; i < 40; ++i) {
+        Random random(13'000'000u + static_cast<unsigned>(i));
+        ShipOptions options{.thrusters = 16, .style = i % 2 == 0 ? Style::Mirrored : Style::Scattered};
+        Ship ship = random_ship(random, options);
+        for (Thruster& t : ship.thrusters) t.min_thrust = 0.3 * t.max_thrust;
+        const Wrench from = attainable_wrench(random, ship, 0.6);
+        Memory memory;
+        std::vector<int> switches(16, 0);
+        for (int k = 0; k < 150; ++k) {
+            // One per cent of drift, with a ripple of a millionth on top.
+            const double s = 1 + 0.01 * k / 150 + 1e-6 * (k % 2);
+            const Allocation a = allocate(
+                ship, {.force = from.force * s, .torque = from.torque * s}, memory, dt);
+            for (std::size_t j = 0; j < 16 && k > 0; ++j) {
+                switches[j] += (a.thrusters[j].thrust > 0) != (memory.thrust[j] > 0);
+            }
+            memory = a.memory;
+        }
+        most = std::max(most, *std::max_element(switches.begin(), switches.end()));
+    }
+    CHECK(most <= 6);
+}

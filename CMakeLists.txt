@@ -3,6 +3,7 @@ project(jetselect VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(JETSELECT_BUILD_TESTS "Build the contract tests" ${PROJECT_IS_TOP_LEVEL})
+option(JETSELECT_BUILD_BENCHMARKS "Build the benchmark, along with the tests" OFF)
 option(JETSELECT_BUILD_EXAMPLES "Build the examples" ${PROJECT_IS_TOP_LEVEL})
 set(JETSELECT_MAX_THRUSTERS 128 CACHE STRING "Compile-time thruster capacity per ship")
 
@@ -32,11 +33,17 @@ else()
     -fno-exceptions -fno-rtti -ffp-contract=off)
 endif()
 
-add_library(jetselect STATIC
-  core/src/analysis.cpp
-  core/src/guidance.cpp
-  core/src/step.cpp
-  core/src/validate.cpp)
+set(JETSELECT_SOURCES
+  ${PROJECT_SOURCE_DIR}/core/src/allocate.cpp
+  ${PROJECT_SOURCE_DIR}/core/src/analysis.cpp
+  ${PROJECT_SOURCE_DIR}/core/src/attainable.cpp
+  ${PROJECT_SOURCE_DIR}/core/src/guidance.cpp
+  ${PROJECT_SOURCE_DIR}/core/src/layout.cpp
+  ${PROJECT_SOURCE_DIR}/core/src/least_squares.cpp
+  ${PROJECT_SOURCE_DIR}/core/src/linear_program.cpp
+  ${PROJECT_SOURCE_DIR}/core/src/step.cpp
+  ${PROJECT_SOURCE_DIR}/core/src/validate.cpp)
+add_library(jetselect STATIC ${JETSELECT_SOURCES})
 add_library(jetselect::jetselect ALIAS jetselect)
 target_include_directories(jetselect PUBLIC core/include)
 target_compile_features(jetselect PUBLIC cxx_std_20)

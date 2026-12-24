@@ -20,10 +20,9 @@ Engine plugin later. It produces forces only: models, effects and animation are 
 
 ## Status
 
-**The API is in place; the solver is not.** `step`, `control`, `allocate`, `analyze`,
-`authority` and the two time estimates check their inputs, then leave every thruster off
-and report `NotImplemented` (the estimates return NaN). The data types, `validate`, the
-guidance helpers and `Autopilot` are real.
+`allocate`, `analyze`, `authority` and the two time estimates work for fixed thrusters.
+For now gimbals are held at their nominal direction and on/off thrusters are throttled. `control`, which turns goals into a
+force and torque, is still a stub, so `step` reports `NotImplemented` and fires nothing.
 
 ## Build
 
@@ -32,6 +31,7 @@ cmake -B build && cmake --build build --parallel && ctest --test-dir build
 ```
 
 The tests download Catch2. Use `-DJETSELECT_BUILD_TESTS=OFF` to build without it.
+`-DJETSELECT_BUILD_BENCHMARKS=ON` adds `jetselect_benchmark`, which prints timings.
 
 ## Where to look
 
