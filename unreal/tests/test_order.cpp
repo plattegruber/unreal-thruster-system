@@ -1,5 +1,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "JetselectOrder.h"
 
@@ -241,6 +242,71 @@ TEST_CASE("A sampled body is carried forward, or back, to the moment of the step
     CHECK(close(later.position, {1, 5, 0}));
     CHECK(close(rotate(later.orientation, {1, 0, 0}), {0, 1, 0}));
     CHECK(close(carried_forward(body, -0.1).position, {1, -1, 0}));
+}
+
+namespace {
+
+// Something moved to where it should be only every `every` frames, watched each frame.
+struct Watched {
+    Vec3 velocity{};
+    Vec3 spin{};
+    int every = 1;
+    MotionTrack track{};
+    BodyState real{}, shown{}, seen{};
+    int frame = 0;
+
+    void run(int frames) {
+        const double dt = 1.0 / 60;
+        for (int i = 0; i < frames; ++i) {
+            real.velocity = velocity;
+            real.angular_velocity = spin;
+            real = carried_forward(real, dt);
+            if (++frame % every == 0) shown = real;
+            seen = track.see(shown.position, shown.orientation, dt);
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("The speed of a target is right however seldom it is moved") {
+    const int every = GENERATE(1, 2, 3, 6, 20);
+    CAPTURE(every);
+    Watched target{.velocity = {30, -4, 2}, .spin = {0, 0.2, 0}, .every = every};
+    target.run(3 * every);
+    for (int i = 0; i < 100; ++i) {
+        target.run(1);
+        CAPTURE(i);
+        CHECK(close(target.seen.velocity, {30, -4, 2}));
+        CHECK(close(target.seen.angular_velocity, {0, 0.2, 0}));
+        CHECK(close(target.seen.position, target.real.position));
+        CHECK(close(rotate(target.seen.orientation, {1, 0, 0}),
+                    rotate(target.real.orientation, {1, 0, 0})));
+    }
+}
+
+TEST_CASE("A target that stops is soon seen to have stopped") {
+    const int every = GENERATE(1, 3, 20);
+    CAPTURE(every);
+    Watched target{.velocity = {30, 0, 0}, .spin = {0.1, 0, 0}, .every = every};
+    target.run(5 * every);
+    target.velocity = target.spin = {};
+    target.run(4 * every);
+    CHECK(target.seen.velocity == Vec3{});
+    CHECK(target.seen.angular_velocity == Vec3{});
+    CHECK(close(target.seen.position, target.real.position));
+}
+
+TEST_CASE("A target at rest that is put somewhere else has not moved fast") {
+    Watched target;
+    target.run(60);
+    target.shown.position = {500, 0, 0};
+    target.every = 1000;
+    for (int i = 0; i < 60; ++i) {
+        target.run(1);
+        CHECK(target.seen.velocity == Vec3{});
+        CHECK(target.seen.position == Vec3{500, 0, 0});
+    }
 }
 
 TEST_CASE("Without its target the ship keeps the velocity it had, whatever the frame") {

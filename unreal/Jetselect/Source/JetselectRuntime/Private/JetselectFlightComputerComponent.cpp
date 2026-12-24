@@ -23,12 +23,11 @@ namespace
 	constexpr double RadiansPerDegree = jetselect::pi / 180.0;
 	constexpr double SecondsBetweenSearches = 0.5;
 
-	/** A component that physics does not move, and how it was moving last frame. */
+	/** A component that physics does not move, and what has been seen of its motion. */
 	struct FSampler
 	{
 		TWeakObjectPtr<const USceneComponent> Component;
-		FVector Location = FVector::ZeroVector;
-		FQuat Rotation = FQuat::Identity;
+		MotionTrack Track;
 	};
 
 	struct FSlot
@@ -350,27 +349,23 @@ FJetselectTracked FJetselectFlight::Track(const USceneComponent* Component, FSam
 	}
 
 	// Whatever moves it has already done so for this frame, so this is where it will be at the end
-	// of the frame, and the difference is how fast it is going.
-	const FQuat Rotation = World.GetRotation();
+	// of the frame.
 	Out.bValid = true;
 	Out.SampleTime = FrameEnd;
-	Out.Sampled.position = metres(World.GetLocation());
-	Out.Sampled.orientation = rotation(Rotation);
+	const jetselect::Vec3 Position = metres(World.GetLocation());
+	const jetselect::Quat Orientation = rotation(World.GetRotation());
 	if (Sampler.Component == Component)
 	{
-		FQuat Turn = Rotation * Sampler.Rotation.Inverse();
-		Turn.EnforceShortestArcWith(FQuat::Identity);
-		Turn.Normalize();
-		Out.Sampled.velocity = metres((World.GetLocation() - Sampler.Location) / DeltaTime);
-		Out.Sampled.angular_velocity = plain(Turn.ToRotationVector() / DeltaTime);
+		Out.Sampled = Sampler.Track.see(Position, Orientation, DeltaTime);
 	}
 	else
 	{
+		Out.Sampled.position = Position;
+		Out.Sampled.orientation = Orientation;
 		Out.Sampled.velocity = metres(Component->GetComponentVelocity());
+		Sampler.Component = Component;
+		Sampler.Track = MotionTrack(Out.Sampled);
 	}
-	Sampler.Component = Component;
-	Sampler.Location = World.GetLocation();
-	Sampler.Rotation = Rotation;
 	return Out;
 }
 
@@ -748,7 +743,7 @@ TArray<FString> UJetselectFlightComputerComponent::CheckSetup()
 	}
 	if (Attached > Thrusters.Num())
 	{
-		Problems.Add(FString::Printf(TEXT("There are %d thrusters, and only %d are used. Raise JETSELECT_MAX_THRUSTERS in JetselectCore.Build.cs."),
+		Problems.Add(FString::Printf(TEXT("There are %d thrusters, and only %d are used. To use more, run package_unreal.py with --max-thrusters."),
 			Attached, Thrusters.Num()));
 	}
 
@@ -836,7 +831,7 @@ void UJetselectFlightComputerComponent::PointAxisAt(FVector BodyAxis, FVector Wo
 	New.Attitude = EJetselectAttitudeMode::PointAtPlace;
 	New.BodyAxis = BodyAxis;
 	New.Aim = WorldLocation;
-	New.bPlacesMoveWithFrame = false;
+	New.bAimMovesWithFrame = false;
 	SetCommand(New);
 }
 
@@ -908,7 +903,7 @@ void UJetselectFlightComputerComponent::GoTo(FVector WorldLocation, double MaxSp
 	New.Location = WorldLocation;
 	New.MaxSpeed = MaxSpeed;
 	New.ControlPoint = nullptr;
-	New.bPlacesMoveWithFrame = false;
+	New.bLocationMovesWithFrame = false;
 	SetCommand(New);
 }
 
@@ -977,7 +972,7 @@ FlightOrder UJetselectFlightComputerComponent::MakeOrder(const FBodyInstance& Bo
 	Order.attitude = Convert(Command.Attitude);
 	Order.body_axis = plain(Command.BodyAxis);
 	Order.aim = plain(Command.Aim);
-	Order.aim_place = Place{metres(Command.Aim), Command.bPlacesMoveWithFrame && bHasFrame};
+	Order.aim_place = Place{metres(Command.Aim), Command.bAimMovesWithFrame && bHasFrame};
 	Order.orientation = rotation(Command.Rotation);
 	Order.body_rate = plain(Command.BodyRate) * RadiansPerDegree;
 	Order.body_torque = plain(Command.BodyTorque);
@@ -987,7 +982,7 @@ FlightOrder UJetselectFlightComputerComponent::MakeOrder(const FBodyInstance& Bo
 
 	Order.translation = Convert(Command.Translation);
 	Order.velocity = metres(Command.Velocity);
-	Order.place = Place{metres(Command.Location), Command.bPlacesMoveWithFrame && bHasFrame};
+	Order.place = Place{metres(Command.Location), Command.bLocationMovesWithFrame && bHasFrame};
 	Order.offset = metres(Command.TargetOffset);
 	Order.body_velocity = metres(Command.Velocity);
 	Order.body_force = plain(Command.BodyForce);

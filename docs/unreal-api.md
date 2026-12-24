@@ -65,7 +65,7 @@ An order stays in force until it is replaced. Attitude and translation are indep
 | `Coast` | No force, no torque |
 | `HoldStation(Actor, Offset, RelativeRotation, MaxSpeed)` | Keep a place beside another actor, turning with it |
 | `SetPilotInput(Translation, Rotation)` | Fly by hand, sticks from -1 to 1 along the ship's own axes |
-| `SetCommand(Command)`, `GetCommand` | Everything above as one struct, plus raw force and torque, and places that move with the reference frame |
+| `SetCommand(Command)`, `GetCommand` | Everything above as one struct, plus raw force and torque, and places that move with the reference frame (`bAimMovesWithFrame` for `Aim`, `bLocationMovesWithFrame` for `Location`) |
 
 If a target is destroyed, the ship stops turning and holds the velocity it has at that moment.
 
@@ -124,8 +124,12 @@ axis, with warnings in yellow.
 - **Force.** The sum of all thruster forces is applied at the centre of mass, along with the
   sum of their torques. For a rigid body this is the same as pushing at each thruster.
 - **Targets.** If a target is fixed to a simulating body, that body is read on the physics
-  thread at the moment of the step. Otherwise its velocity comes from how far it moved since
-  the last frame.
+  thread at the moment of the step. Otherwise its velocity is worked out from how far it moves
+  and how long that took, so it may well be moved less often than every frame, by a timer or by
+  replication. In between it is taken to carry on, until its next move is well overdue. After
+  half a second or more at rest its velocity is known from the second move on, so a target that
+  is moved less often than twice a second always looks as if it stands still. The same goes for
+  `ReferenceFrame`.
 - **Units** are converted in one file, `JetselectUnits.h`: 1 N is 100 Unreal force units, 1 N m
   is 10,000 torque units and 1 kg m² is 10,000 kg cm².
 - **No handedness conversion.** Unreal's axes are left-handed, but only drawings care. The
@@ -152,8 +156,8 @@ axis, with warnings in yellow.
   are not modelled as one.
 - **Two flight computers on one body**, for example after welding two ships together, would
   fight. Clear `bThrustersEnabled` on one of them.
-- **Thrusters.** At most 128 per ship. Raise `JETSELECT_MAX_THRUSTERS` in
-  `JetselectCore.Build.cs` for more. Extra ones are ignored everywhere until one of the others leaves
+- **Thrusters.** At most 128 per ship. For more, package the plugin with
+  `--max-thrusters 200`, say, and rebuild. Later updates keep the number. Extra ones are ignored everywhere until one of the others leaves
   the ship, and `CheckSetup` says so.
 
 ## Costs

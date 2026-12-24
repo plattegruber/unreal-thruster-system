@@ -62,3 +62,5 @@ enable_testing()
 list(APPEND CMAKE_MODULE_PATH ${Catch2_SOURCE_DIR}/extras)
 include(Catch)
 catch_discover_tests(jetselect_unreal_tests)
+add_test(NAME "Packaging again keeps a raised thruster limit" COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_package.py ${REPO}/tools/package_unreal.py)

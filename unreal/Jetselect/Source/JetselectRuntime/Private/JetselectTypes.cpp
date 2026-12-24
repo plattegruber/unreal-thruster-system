@@ -14,5 +14,6 @@ bool FJetselectCommand::operator==(const FJetselectCommand& Other) const
 		&& Location == Other.Location && Velocity == Other.Velocity && BodyForce == Other.BodyForce
 		&& TranslationTarget == Other.TranslationTarget && TargetOffset == Other.TargetOffset
 		&& ControlPoint == Other.ControlPoint && MaxSpeed == Other.MaxSpeed
-		&& bPlacesMoveWithFrame == Other.bPlacesMoveWithFrame;
+		&& bAimMovesWithFrame == Other.bAimMovesWithFrame
+		&& bLocationMovesWithFrame == Other.bLocationMovesWithFrame;
 }

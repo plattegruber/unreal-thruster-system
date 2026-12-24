@@ -4,6 +4,7 @@ public class JetselectEditor : ModuleRules
 {
 	public JetselectEditor(ReadOnlyTargetRules Target) : base(Target)
 	{
+		CppStandard = CppStandardVersion.Cpp20;
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		FPSemantics = FPSemanticsMode.Precise;
 

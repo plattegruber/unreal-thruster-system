@@ -6,6 +6,9 @@ public class JetselectCore : ModuleRules
 {
 	public JetselectCore(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// The library needs C++20, also in projects whose own standard is older.
+		CppStandard = CppStandardVersion.Cpp20;
+
 		// No engine headers are forced into the library, and its arithmetic is not
 		// rearranged, so results match the standalone build.
 		PCHUsage = PCHUsageMode.NoPCHs;
@@ -21,7 +24,7 @@ public class JetselectCore : ModuleRules
 		// module is JetselectRuntime: a module named Jetselect would redefine it.
 		PublicDefinitions.Add("JETSELECT_API=JETSELECTCORE_API");
 
-		// Every module must agree on this. Raise it here for ships with more thrusters.
+		// Every module must agree on this. package_unreal.py --max-thrusters changes it.
 		PublicDefinitions.Add("JETSELECT_MAX_THRUSTERS=128");
 	}
 }

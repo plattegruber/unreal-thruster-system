@@ -1,5 +1,7 @@
 #include "JetselectOrder.h"
 
+#include <cmath>
+
 namespace jetselect_unreal {
 namespace {
 
@@ -15,6 +17,13 @@ TargetPoint resolve(const Place& place, const Frame& frame) {
     return {.position = place.position - frame.position,
             .velocity = -frame.velocity,
             .acceleration = {}};
+}
+
+// The shortest turn that `q` stands for, as axis times angle.
+Vec3 rotation_vector(const Quat& q) {
+    const Vec3 half = q.w < 0 ? Vec3{-q.x, -q.y, -q.z} : Vec3{q.x, q.y, q.z};
+    const double sine = length(half);
+    return sine > 0 ? half * (2 * std::atan2(sine, std::abs(q.w)) / sine) : Vec3{};
 }
 
 Attitude aim_at(const FlightOrder& order, const BodyState& self, Vec3 place) {
@@ -149,6 +158,36 @@ BodyState carried_forward(const BodyState& sampled, double age) {
     state.orientation =
         Quat::from_rotation_vector(sampled.angular_velocity * age) * sampled.orientation;
     return state;
+}
+
+Vec3 MotionTrack::speed_after(Timing& timing, bool changed, Vec3 change, Vec3 speed,
+                              double frame_time) {
+    constexpr double longest_pause = 0.5;  // s
+    constexpr double overdue = 2.5;        // intervals; moves on a timer come unevenly
+    timing.age += frame_time;
+    if (changed) {
+        timing.interval = timing.age;
+        timing.age = 0;
+        return timing.interval <= longest_pause ? change * (1 / timing.interval) : Vec3{};
+    }
+    const bool stopped = timing.age > longest_pause || timing.age > overdue * timing.interval;
+    return stopped ? Vec3{} : speed;
+}
+
+BodyState MotionTrack::see(Vec3 position, const Quat& orientation, double frame_time) {
+    last_.velocity = speed_after(travel_, position != last_.position, position - last_.position,
+                                 last_.velocity, frame_time);
+    last_.position = position;
+    last_.angular_velocity =
+        speed_after(turn_, orientation != last_.orientation,
+                    rotation_vector(orientation * conjugate(last_.orientation)),
+                    last_.angular_velocity, frame_time);
+    last_.orientation = orientation;
+
+    BodyState now = last_;
+    now.position = carried_forward(last_, travel_.age).position;
+    now.orientation = carried_forward(last_, turn_.age).orientation;
+    return now;
 }
 
 Command make_command(const FlightOrder& order, const BodyState& self, const Targets& targets,

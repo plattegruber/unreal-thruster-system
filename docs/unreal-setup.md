@@ -19,7 +19,8 @@ would be the first. What has been done, without an editor:
 - Timing against the real physics thread, networking, the editor drawing and Blueprint use
   have only been checked by reading the engine's source.
 
-It is written to compile on 5.4 and later, but only 5.9 was checked. If it fails to compile, or
+It is written to compile on 5.4 and later, but only 5.9 was checked. The plugin asks for C++20 by
+itself. Your own code may use an older standard, unless it includes the headers of `JetselectCore`. If it fails to compile, or
 does something odd, the exact message is the most useful thing you can send back.
 
 ## Install
@@ -45,7 +46,8 @@ You need a project that can compile C++, and Python 3.8 or newer for the packagi
    its `.Build.cs`. Add `"JetselectCore"` as well to use the library's own types.
 
 To update, run step 2 again and rebuild. It replaces the plugin's source, so do not make
-changes there.
+changes there. Ships of more than 128 thrusters need `--max-thrusters 200`, say, at the end of
+that command. Later runs keep the number.
 
 ## Prepare one ship
 

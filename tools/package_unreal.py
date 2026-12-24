@@ -5,9 +5,12 @@
 
 writes <YourProject>/Plugins/Jetselect, with the core library copied into the JetselectCore
 module. Run it again to update. Needs Python 3.8 or newer. The core is never copied by hand and never edited there.
+
+A ship can have 128 thrusters. For more, add --max-thrusters 200, say. Later runs keep the number.
 """
 
 import argparse
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -22,6 +25,15 @@ CONFIG_ADDITION = CONFIG_LINE + """
 // Added by tools/package_unreal.py.
 #include "HAL/Platform.h"
 """
+
+LIMIT = re.compile(r"JETSELECT_MAX_THRUSTERS=(\d+)")
+
+
+def thruster_limit(core: Path):
+    """The most thrusters a ship may have, according to a JetselectCore folder, if it is there."""
+    rules = core / "JetselectCore.Build.cs"
+    found = LIMIT.search(rules.read_text(encoding="utf-8")) if rules.exists() else None
+    return int(found.group(1)) if found else None
 
 
 def core_files():
@@ -39,13 +51,16 @@ def write(path: Path, text: str):
         file.write(text)
 
 
-def package(plugins: Path) -> Path:
+def package(plugins: Path, max_thrusters=None) -> Path:
     headers, sources, internal = core_files()
     config = (REPO / "core/include/jetselect/config.h").read_text(encoding="utf-8")
     if config.count(CONFIG_LINE) != 1:
         sys.exit("core/include/jetselect/config.h no longer has a single #pragma once line")
 
     target = plugins / "Jetselect"
+    core = target / "Source/JetselectCore"
+    # What this project was packaged with before still holds.
+    limit = max_thrusters or thruster_limit(core)
     if target.exists():
         if not (target / MARKER).exists():
             sys.exit(f"{target} exists but was not made by this script. Move it away first.")
@@ -61,7 +76,10 @@ def package(plugins: Path) -> Path:
         ignore=shutil.ignore_patterns("Binaries", "Intermediate"),
     )
 
-    core = target / "Source/JetselectCore"
+    if limit:
+        rules = core / "JetselectCore.Build.cs"
+        write(rules, LIMIT.sub(f"JETSELECT_MAX_THRUSTERS={limit}", rules.read_text(encoding="utf-8")))
+
     public = core / "Public/jetselect"
     private = core / "Private/Core"
     public.mkdir(parents=True)
@@ -78,11 +96,21 @@ def package(plugins: Path) -> Path:
     return target
 
 
+def positive(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output", type=Path, help="where to put the Jetselect folder, usually <YourProject>/Plugins")
-    target = package(parser.parse_args().output)
-    print(f"Wrote {target}")
+    parser.add_argument("--max-thrusters", type=positive, metavar="N", help="the most thrusters a ship may have")
+    args = parser.parse_args()
+    target = package(args.output, args.max_thrusters)
+    limit = thruster_limit(target / "Source/JetselectCore")
+    print(f"Wrote {target}, for ships of up to {limit} thrusters")
 
 
 if __name__ == "__main__":

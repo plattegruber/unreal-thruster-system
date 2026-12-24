@@ -116,6 +116,10 @@ struct JETSELECTRUNTIME_API FJetselectCommand
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attitude")
 	FVector Aim = FVector(1, 0, 0);
 
+	/** If Aim is a place, it is an offset from the reference frame actor along world axes, and travels with it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attitude")
+	bool bAimMovesWithFrame = false;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attitude")
 	FQuat Rotation = FQuat(0, 0, 0, 1);
 
@@ -157,9 +161,9 @@ struct JETSELECTRUNTIME_API FJetselectCommand
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Translation")
 	double MaxSpeed = 0;
 
-	/** Aim and Location are offsets from the reference frame actor along world axes, and travel with it. */
+	/** Location is an offset from the reference frame actor along world axes, and travels with it. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Translation")
-	bool bPlacesMoveWithFrame = false;
+	bool bLocationMovesWithFrame = false;
 
 	bool operator==(const FJetselectCommand& Other) const;
 	bool operator!=(const FJetselectCommand& Other) const { return !(*this == Other); }
