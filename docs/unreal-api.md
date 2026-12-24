@@ -160,8 +160,8 @@ axis, with warnings in yellow.
 
 - **Every physics step**, on the physics thread: one call of `jetselect::step`. See the table in
   [api.md](api.md#costs). Up to 25 thrusters it is well under a millisecond in the median, and
-  about one at 50. With over a hundred, and with `bTurnToBurn` on, it is 2 to 4 ms, and at
-  worst 10.
+  about one at 50. With over a hundred, and with `bTurnToBurn` on, it is 1 to 4 ms, and at
+  worst 11.
   `MinThrust` and many swivelling thrusters cost far more, up to tens of milliseconds at worst
   with a hundred of them.
 - **`GetLayoutReport`**, on the game thread: about 1 ms at 25 thrusters, 5 to 16 ms at 64 and 20 to

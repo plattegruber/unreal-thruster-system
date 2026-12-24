@@ -218,7 +218,7 @@ There is little to tune, and the defaults are meant to be left alone at first.
   of the time the ship takes to turn.
 - Aiming nozzles is a search that can end in a second-best answer. With thrusters scattered at
   random, about 1 attainable request in 500 is left a little or a lot short for good
-  (57 of 27,091, and 29 of 78,955 for flat layouts). The report shows it in the fractions.
+  (49 of 22,584, and 17 of 44,997 for flat layouts). The report shows it in the fractions.
 - With `Objective::MinimumFuel` the directions are still those of least effort; only the thrusts
   at those directions are the cheapest.
 
@@ -274,32 +274,32 @@ Microseconds for one call of `step`, on one core of a shared cloud machine (Xeon
 
 | Thrusters | | Median | 99 % below | Worst |
 |---|---|---|---|---|
-| 25 | `go_to` and a turn | 90 | 203 | 346 |
-| 25 | with `Attitude::automatic` | 276 | 733 | 829 |
-| 25 | the same with a gimbaled engine | 505 | 1149 | 1978 |
-| 25 | the same with on/off jets | 369 | 858 | 2458 |
-| 25 | the same with jets that have a `min_thrust` of 30 % | 518 | 1275 | 1883 |
-| 49 | `go_to` and a turn | 141 | 304 | 1503 |
-| 49 | with `Attitude::automatic` | 714 | 1524 | 2754 |
-| 49 | the same with a gimbaled engine | 1260 | 2462 | 3836 |
-| 49 | the same with on/off jets | 1144 | 2010 | 2230 |
-| 49 | the same with jets that have a `min_thrust` of 30 % | 1686 | 4108 | 6740 |
-| 121 | `go_to` and a turn | 520 | 1377 | 4284 |
-| 121 | with `Attitude::automatic` | 1789 | 4697 | 5465 |
-| 121 | the same with a gimbaled engine | 3996 | 6788 | 10645 |
-| 121 | the same with on/off jets | 2273 | 3843 | 5747 |
-| 121 | the same with jets that have a `min_thrust` of 30 % | 3750 | 13285 | 19001 |
+| 25 | `go_to` and a turn | 59 | 135 | 313 |
+| 25 | with `Attitude::automatic` | 202 | 379 | 476 |
+| 25 | the same with a gimbaled engine | 464 | 896 | 1325 |
+| 25 | the same with on/off jets | 313 | 637 | 922 |
+| 25 | the same with jets that have a `min_thrust` of 30 % | 565 | 1395 | 2440 |
+| 49 | `go_to` and a turn | 178 | 392 | 605 |
+| 49 | with `Attitude::automatic` | 670 | 1395 | 3505 |
+| 49 | the same with a gimbaled engine | 1389 | 2614 | 5338 |
+| 49 | the same with on/off jets | 1042 | 2034 | 2413 |
+| 49 | the same with jets that have a `min_thrust` of 30 % | 1341 | 3150 | 5541 |
+| 121 | `go_to` and a turn | 640 | 924 | 1684 |
+| 121 | with `Attitude::automatic` | 1422 | 3416 | 4892 |
+| 121 | the same with a gimbaled engine | 3938 | 7644 | 11271 |
+| 121 | the same with on/off jets | 2320 | 5277 | 6532 |
+| 121 | the same with jets that have a `min_thrust` of 30 % | 4877 | 14968 | 19010 |
 
 The other calls, median for random ships: symmetric ones first, then ones with thrusters
 scattered all over.
 
 | Thrusters | `allocate` | `allocate`, asking too much | `analyze` |
 |---|---|---|---|
-| 8 | 13, 26 | 16, 26 | 87, 102 |
-| 16 | 18, 5 | 32, 50 | 306, 666 |
-| 32 | 8, 7 | 97, 105 | 1458, 2953 |
-| 64 | 12, 13 | 204, 238 | 5057, 15936 |
-| 128 | 23, 24 | 494, 578 | 29868, 96386 |
+| 8 | 13, 27 | 16, 28 | 91, 116 |
+| 16 | 20, 6 | 37, 59 | 374, 781 |
+| 32 | 8, 6 | 87, 93 | 1239, 2530 |
+| 64 | 11, 13 | 185, 242 | 4711, 17386 |
+| 128 | 21, 23 | 460, 563 | 27101, 91870 |
 
 **Special thrusters cost far more.** With `min_thrust`, `allocate` has to try out which thrusters
 to fire, and movable nozzles have to be aimed. The same ships again, with a `min_thrust` of
@@ -308,15 +308,15 @@ Each cell is the median and then the time that 99 % stay below.
 
 | Thrusters | All `min_thrust`, symmetric | All `min_thrust`, scattered | Mixture, symmetric | Mixture, scattered |
 |---|---|---|---|---|
-| 8 | 86, 263 | 207, 725 | 518, 1501 | 562, 1766 |
-| 16 | 234, 882 | 309, 1145 | 300, 1741 | 150, 2195 |
-| 32 | 385, 1653 | 315, 1658 | 209, 2477 | 159, 2636 |
-| 64 | 402, 3573 | 271, 3275 | 262, 952 | 272, 410 |
-| 128 | 536, 6314 | 155, 6667 | 481, 745 | 489, 771 |
+| 8 | 79, 288 | 213, 692 | 505, 1228 | 585, 1995 |
+| 16 | 243, 968 | 357, 1096 | 319, 1856 | 161, 2212 |
+| 32 | 357, 1582 | 279, 1381 | 194, 1977 | 144, 2521 |
+| 64 | 369, 3737 | 270, 3403 | 234, 939 | 274, 481 |
+| 128 | 488, 6155 | 148, 6140 | 459, 737 | 470, 889 |
 
 A single tick can take much longer. In 8,376 calls for random ships of all kinds, with requests
-that jump about, the worst took 8 ms up to 32 thrusters, 21 ms up to 64 and 38 ms at 128. Give
-`min_thrust` only to the engines that really have one.
+that jump about, the worst took 8 ms up to 32 thrusters, 14 to 21 ms up to 64 and 20 to 38 ms at
+128, in two runs. Give `min_thrust` only to the engines that really have one.
 
 `Attitude::automatic` asks many questions about what the ship can do, every tick. If a scene has
 several ships with more than a hundred thrusters each, group small neighbouring jets into one, or
