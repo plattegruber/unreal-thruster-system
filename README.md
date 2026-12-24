@@ -31,7 +31,58 @@ It has not flown in a real game yet. The Unreal plugin compiles against the sour
 **Read the [known limitations](docs/limitations.md) before you build on it**, above all if your ships
 are very large or you use Unreal.
 
-## Use it
+## How to fly with it
+
+The library is the helmsman, and your simulation is the captain. It carries out **one order at a
+time**: from how the ship moves now to how you want it to move, with the thrusters it has. It is not a
+flight planner.
+
+| Your simulation decides | The library decides |
+|---|---|
+| Which order comes next, and when | How hard each thruster pushes, never above its cap |
+| Where to go, at what speed, and around what | When to turn, and when to start braking |
+| Gravity, orbits, obstacles, other traffic | How to keep the ship steady while it does so |
+
+Call `step` at every physics tick with the present order. Give a new order whenever you like, also in the
+middle of the last one. The ship carries on from whatever motion it has.
+
+| You want | In C++ | In Unreal |
+|---|---|---|
+| This heading, this speed | `Attitude::point` + `Translation::velocity` | `PointAxisAlong` + `SetTargetVelocity` |
+| Slow down | `Translation::velocity`, with less | `SetTargetVelocity` |
+| Stop as soon as you can | `Translation::velocity`, with zero | `SetTargetVelocity` |
+| Stop at that point | `Translation::go_to` | `GoTo` |
+| Bring this hatch to that port | `Translation::go_to` with a `control_point` | `GoToComponent` |
+
+```cpp
+// Cruise at 100 m/s along `course`. The ship may turn round if that makes it quicker.
+const auto heading = js::Attitude::automatic(
+    {.preferred = js::Attitude::point({.body_axis = {0, 0, 1}, .toward = course})});
+js::Command order{heading, js::Translation::velocity({.velocity = course * 100})};
+
+// Later: stop at a point ahead. It coasts on, and starts to brake when the time has come.
+order.translation = js::Translation::go_to({.target = {.position = stop_here}, .max_speed = 100});
+
+// Done when result.report.translation.arrived is true.
+```
+
+What to expect:
+
+- **Let ships with one big engine turn round to brake**: `Attitude::automatic`, or `bTurnToBurn` in
+  Unreal, where it is off by default. With the nose held forward only the small jets can brake. The
+  example tug then takes 341 s to stop from 25 m/s, instead of 32 s.
+- **Set `max_speed` to your cruising speed** when you order a stop at a point. Without it the ship speeds
+  up first, to get there sooner.
+- **Order the stop in good time.** If it is too late, the ship flies past the point and comes back, and
+  the report does not warn you. In particular, do not use the ship's present position as the
+  point: to stop as soon as possible, ask for zero velocity.
+- **Big ships are slow, and that is the idea.** A stone hull of 30 km with modest engines takes 2 hours to
+  stop from 5 m/s. It takes 3 to turn round, so turning does not always pay. Engines that point
+  forward help.
+- **`Ok` in the report means that the thrusters deliver what was asked of them**, not that the order
+  will be done soon. Look at `arrived`, and at `time_to_go` for an estimate.
+
+## Install it
 
 - **In Unreal:** `python3 tools/package_unreal.py <YourProject>/Plugins`, then follow
   [docs/unreal-setup.md](docs/unreal-setup.md). Every run of the CI also has the packaged plugin

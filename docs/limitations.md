@@ -94,6 +94,8 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
 
 ## What to expect in flight
 
+- **If a `go_to` comes too late to stop in time, nothing warns you.** The ship flies past, comes back, and
+  reports `Ok` all along. The tug, at 100 m/s and told to stop 300 m ahead, went 834 m past.
 - `time_to_go` is an estimate. With `Attitude::automatic` it leaves out sideways motion.
 - With `Attitude::automatic` (`bTurnToBurn` in the plugin), the heading you prefer is only taken up when
   the main engine is no longer needed. That can be never if the target keeps speeding up.
@@ -129,6 +131,25 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
   threads have room on Windows and Linux. Check your own threads and other platforms.
 
 [Costs](api.md#costs) has the full tables.
+
+## Known bugs
+
+Found in review, in this version, and being worked on:
+
+- **A new heading and a new speed ordered together** can take many times too long with the default
+  `Priority::TorqueFirst`. The main engine fires before the ship has turned, and small jets then have to
+  take the sideways speed off again. The example tug took 182 s instead of 11 s. Until this is
+  fixed, order the speed once `attitude.arrived` is true.
+- **`Priority::Balanced` with a `min_thrust`** can deliver nothing at all, when thruster directions come
+  from 32-bit rotations as in Unreal. The ship then neither turns nor moves.
+- **Ships in Unreal whose actor origin is far from their centre of mass** drift while they turn:
+  about 22 m in 10 minutes for a hull of 100 km with its origin at one end. Keep the origin at the
+  centre of mass.
+- **Outside forces that the plugin does not know of**, such as your own gravity, switch off the
+  repair of Unreal's rounding described above. A very large ship may then never arrive.
+- **A very large ship told to stop at a point a long way ahead** may brake early on its small jets where
+  turning round would be quicker. In a test it took 19 hours instead of 14.
+- **A wide `position_tolerance`** makes `go_to` arrive later, not sooner.
 
 ## A bug in Visual Studio's compiler
 
