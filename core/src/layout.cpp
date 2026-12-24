@@ -4,6 +4,9 @@
 #include <utility>
 
 namespace jetselect::detail {
+
+using namespace jetselect::literals;
+
 namespace {
 
 constexpr double weakest_grip = 1e-6;
@@ -104,6 +107,10 @@ void drop_weak_directions(Layout& layout, std::size_t first, std::size_t last) {
 
 }  // namespace
 
+double half_length(const Vec6& v, std::size_t first) {
+    return std::hypot(v[first], v[first + 1], v[first + 2]);
+}
+
 double dot6(const Vec6& a, const Vec6& b) {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] + a[4] * b[4] + a[5] * b[5];
 }
@@ -114,19 +121,32 @@ Vec6 Layout::to_scaled(const Wrench& w) const {
     return {f.x, f.y, f.z, t.x, t.y, t.z};
 }
 
-Vec3 thrust_direction(const Thruster& thruster) { return normalized(thruster.direction); }
+Vec3 square_to(Vec3 v) {
+    return normalized(cross(v, std::abs(v.x) < 0.7 ? Vec3{1, 0, 0} : Vec3{0, 1, 0}));
+}
 
-Layout make_layout(const Ship& ship) {
-    Layout layout;
-    layout.count = ship.thrusters.size();
+Vec3 thrust_direction(const Thruster& thruster, Vec3 gimbal) {
+    const Vec3 nominal = normalized(thruster.direction);
+    if (gimbal == Vec3{}) return nominal;
+    return normalized(rotate(Quat::from_rotation_vector(gimbal), nominal));
+}
 
+bool can_swivel(const Thruster& thruster) {
+    return thruster.gimbal.kind != GimbalKind::Fixed &&
+           thruster.availability != Availability::Disabled && thruster.max_thrust > 0;
+}
+
+namespace {
+
+// Sets the scales. Returns false if there is no thrust at all.
+bool measure(const Ship& ship, Layout& layout) {
     double total = 0, furthest = 0;
     for (const Thruster& t : ship.thrusters) {
         if (t.availability == Availability::Disabled || t.max_thrust <= 0) continue;
         total += t.max_thrust;
         furthest = larger(furthest, length(t.position - ship.body.center_of_mass));
     }
-    if (total <= 0) return layout;
+    if (total <= 0) return false;
     layout.force_scale = total;
     // The radius of gyration stands in for the size of the ship when every thruster is at,
     // or a rounding error away from, the centre of mass.
@@ -134,17 +154,23 @@ Layout make_layout(const Ship& ship) {
     const double gyration =
         std::sqrt(larger(larger(j(0, 0), j(1, 1)), j(2, 2)) / ship.body.mass);
     layout.length_scale = larger(furthest, gyration);
+    return true;
+}
 
-    for (std::size_t i = 0; i < layout.count; ++i) {
-        const Thruster& t = ship.thrusters[i];
-        if (t.availability == Availability::Disabled || t.max_thrust <= 0) continue;
-        const Vec3 d = thrust_direction(t);
-        const Vec3 arm = (t.position - ship.body.center_of_mass) * (1 / layout.length_scale);
-        const Vec3 m = cross(arm, d);
-        layout.column[i] = {d.x, d.y, d.z, m.x, m.y, m.z};
-        layout.cap[i] = t.max_thrust / total;
-        layout.stuck[i] = t.availability == Availability::StuckOn;
-    }
+void add_column(const Ship& ship, std::size_t thruster, Vec3 direction, double cap, bool stuck,
+                Layout& layout) {
+    const std::size_t i = layout.count++;
+    const Thruster& t = ship.thrusters[thruster];
+    const Vec3 arm = (t.position - ship.body.center_of_mass) * (1 / layout.length_scale);
+    const Vec3 m = cross(arm, direction);
+    layout.column[i] = {direction.x, direction.y, direction.z, m.x, m.y, m.z};
+    layout.cap[i] = cap;
+    layout.stuck[i] = stuck;
+    layout.ways[i] = 1;
+    layout.thruster[i] = static_cast<std::uint32_t>(thruster);
+}
+
+void drop_noise(Layout& layout) {
     // Force and torque on their own first: a tilt of 1e-7 couples the two so neatly that the
     // whole wrench shows nothing wrong. The last call finds the earlier directions again.
     if (!is_well_conditioned(gram_of(layout), 1e-6)) {
@@ -152,6 +178,141 @@ Layout make_layout(const Ship& ship) {
         drop_weak_directions(layout, torque_rows, torque_rows + 3);
         drop_weak_directions(layout, 0, 6);
     }
+}
+
+// Directions that between them span what a movable thruster can do.
+struct Fan {
+    std::array<Vec3, 9> way{};
+    std::size_t count = 0;
+};
+
+Fan fan_of(const Thruster& t) {
+    const Vec3 nominal = normalized(t.direction);
+    const Gimbal& g = t.gimbal;
+    Fan fan;
+    if (t.availability == Availability::StuckOn) {
+        // Steady thrust along the nominal direction, and a bit to every side.
+        const auto to_side = [&](Vec3 way) { fan.way[fan.count++] = way; };
+        if (g.kind == GimbalKind::Hinge) {
+            const Vec3 side = normalized(cross(g.axis, nominal));
+            if (g.max_angle > 0) to_side(side);
+            if (g.min_angle < 0) to_side(-side);
+        } else {
+            const Vec3 side = square_to(nominal), other = cross(nominal, side);
+            for (const Vec3 way : {side, other, -side, -other}) to_side(way);
+        }
+        return fan;
+    }
+    if (g.kind == GimbalKind::Hinge) {
+        const double span = g.max_angle - g.min_angle;
+        const int gaps = span > 135_deg ? 4 : span > 90_deg ? 3 : span > 45_deg ? 2 : 1;
+        for (int k = 0; k <= gaps; ++k) {
+            const double angle = g.min_angle + span * k / gaps;
+            fan.way[fan.count++] = thrust_direction(t, normalized(g.axis) * angle);
+        }
+        return fan;
+    }
+    const Vec3 side = square_to(nominal), other = cross(nominal, side);
+    if (g.max_angle > 20_deg) fan.way[fan.count++] = nominal;
+    for (const double angle : {g.max_angle, 0.5 * g.max_angle}) {
+        for (const Vec3 axis : {side, other, -side, -other}) {
+            fan.way[fan.count++] = thrust_direction(t, axis * angle);
+        }
+        if (g.max_angle <= 60_deg) break;
+    }
+    return fan;
+}
+
+// How far a stuck thruster may lean, as a share of its thrust along the nominal direction and
+// to the side.
+struct Lean {
+    double along = 1;
+    double aside = 0;
+};
+
+Lean lean_of(const Gimbal& g) {
+    double angle = g.max_angle;
+    if (g.kind == GimbalKind::Hinge) {
+        angle = g.min_angle < 0 && g.max_angle > 0 ? smaller(-g.min_angle, g.max_angle)
+                                                   : larger(-g.min_angle, g.max_angle);
+    }
+    angle = smaller(angle, 45_deg);
+    return {std::cos(angle), std::sin(angle)};
+}
+
+}  // namespace
+
+Layout make_layout(const Ship& ship, const Gimbals* gimbals) {
+    Layout layout;
+    if (!measure(ship, layout)) {
+        layout.count = ship.thrusters.size();
+        for (std::size_t i = 0; i < layout.count; ++i) {
+            layout.ways[i] = 1;
+            layout.thruster[i] = static_cast<std::uint32_t>(i);
+        }
+        return layout;
+    }
+    for (std::size_t i = 0; i < ship.thrusters.size(); ++i) {
+        const Thruster& t = ship.thrusters[i];
+        if (t.availability == Availability::Disabled || t.max_thrust <= 0) {
+            layout.ways[i] = 1;
+            layout.thruster[i] = static_cast<std::uint32_t>(i);
+            ++layout.count;
+            continue;
+        }
+        add_column(ship, i, thrust_direction(t, gimbals ? (*gimbals)[i] : Vec3{}),
+                   t.max_thrust / layout.force_scale,
+                   t.availability == Availability::StuckOn, layout);
+    }
+    drop_noise(layout);
+    return layout;
+}
+
+Layout make_swivel_layout(const Ship& ship) {
+    Layout layout;
+    if (!measure(ship, layout)) return make_layout(ship);
+
+    // Hand out the spare columns, strongest thruster first.
+    std::array<bool, max_thrusters> swivels{};
+    std::size_t spare = max_ways - ship.thrusters.size();
+    while (true) {
+        std::size_t next = ship.thrusters.size();
+        std::size_t next_needs = 0;
+        for (std::size_t i = 0; i < ship.thrusters.size(); ++i) {
+            const Thruster& t = ship.thrusters[i];
+            if (swivels[i] || !can_swivel(t)) continue;
+            if (next < ship.thrusters.size() && t.max_thrust <= ship.thrusters[next].max_thrust) {
+                continue;
+            }
+            const std::size_t needs = fan_of(t).count;
+            if (needs > spare) continue;
+            next = i;
+            next_needs = needs;
+        }
+        if (next == ship.thrusters.size()) break;
+        swivels[next] = true;
+        spare -= next_needs;
+    }
+
+    for (std::size_t i = 0; i < ship.thrusters.size(); ++i) {
+        const Thruster& t = ship.thrusters[i];
+        if (t.availability == Availability::Disabled || t.max_thrust <= 0) continue;
+        const bool stuck = t.availability == Availability::StuckOn;
+        const double cap = t.max_thrust / layout.force_scale;
+        if (!swivels[i]) {
+            add_column(ship, i, thrust_direction(t), cap, stuck, layout);
+            continue;
+        }
+        const Fan fan = fan_of(t);
+        const Lean lean = stuck ? lean_of(t.gimbal) : Lean{};
+        if (stuck) add_column(ship, i, thrust_direction(t), cap * lean.along, true, layout);
+        for (std::size_t k = 0; k < fan.count; ++k) {
+            add_column(ship, i, fan.way[k], stuck ? cap * lean.aside : cap, false, layout);
+            layout.ways[layout.count - 1] = static_cast<std::uint8_t>(fan.count);
+        }
+        layout.shared = layout.shared || fan.count > 1;
+    }
+    drop_noise(layout);
     return layout;
 }
 

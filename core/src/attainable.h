@@ -6,7 +6,7 @@
 
 namespace jetselect::detail {
 
-using Caps = std::array<double, max_thrusters>;
+using Caps = std::array<double, max_ways>;  // one per column of a Layout
 
 // What happens to the parts of the wrench that the question is not about.
 enum class Rest {
@@ -26,10 +26,11 @@ enum class Rest {
 // Returns a negative number if no s >= 0 works, typically because `committed` is already
 // out of reach. Returns 0 if `direction` is zero or cannot be produced at all.
 //
-// Disabled thrusters are left out and stuck ones fire at their caps. Throttle rates,
-// min_thrust and gimbals are not considered.
+// Disabled thrusters are left out and stuck ones fire at their caps. Throttle rates and
+// min_thrust are not considered. Thrusters may swivel only if the layout comes from
+// make_swivel_layout(), and then the answer may be a little too low, but never too high.
 //
-// On return `use`, if given, holds each thruster's thrust as a share of its cap.
+// On return `use`, if given, holds the thrust of each column as a share of its cap.
 double attainable_scale(const Layout& layout, const Wrench& committed, const Wrench& direction,
                         Rest rest = Rest::Zero, Caps* use = nullptr);
 

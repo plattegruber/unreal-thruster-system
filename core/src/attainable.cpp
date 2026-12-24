@@ -45,8 +45,56 @@ void extend_basis(Mat6& basis, int& rank, Vec6 v) {
     ++rank;
 }
 
+// Gives what the columns of each movable thruster leave of its cap to those of them that are
+// in use, or to all. Returns false if that would not help anyone.
+bool share_out(const Layout& layout, const LinearResult& found, bool to_all, LinearProgram& lp) {
+    bool helps = false;
+    for (std::size_t i = 0; i < layout.count; i += layout.ways[i]) {
+        const std::size_t ways = layout.ways[i];
+        if (ways < 2) continue;
+        double left = 1;
+        std::size_t takers = 0;
+        bool wants_more = false;
+        for (std::size_t k = i; k < i + ways; ++k) {
+            if (lp.upper[k] <= 0) continue;
+            left -= found.x[k];
+            if (to_all || found.x[k] > 1e-9) ++takers;
+            wants_more = wants_more || found.x[k] > lp.upper[k] - 1e-9;
+        }
+        if (takers == 0 || (!to_all && (!wants_more || left < 1e-3))) continue;
+        helps = true;
+        for (std::size_t k = i; k < i + ways; ++k) {
+            const bool takes = to_all || found.x[k] > 1e-9;
+            lp.upper[k] = found.x[k] + (takes ? larger(0, left) / static_cast<double>(takers) : 0);
+        }
+    }
+    return helps;
+}
+
+// Solves an LP whose first columns are those of `layout` at full cap, so that x is a share of
+// the cap. Columns of the same thruster start with equal parts of it, and then pass on what they
+// do not need. Whatever comes out is possible, but perhaps not quite the best.
+void solve_shared(const Layout& layout, LinearProgram& lp, LinearResult& found) {
+    solve_linear(lp, found);
+    if (!layout.shared) return;
+    for (int round = 0; round < 3 && found.feasible; ++round) {
+        if (!share_out(layout, found, false, lp)) return;
+        LinearResult better;
+        solve_linear(lp, better);
+        better.iterations += found.iterations;
+        if (!better.feasible) return;
+        found = better;
+    }
+}
+
+// Cap shares to start with.
+double first_share(const Layout& layout, std::size_t i) {
+    return 1.0 / static_cast<double>(layout.ways[i]);
+}
+
 // Largest s with A x = committed + s * direction. Rows not in play must be zero throughout.
-double solve_ray(LinearProgram& lp, const Vec6& committed, Vec6 direction, Caps* use) {
+double solve_ray(const Layout& layout, LinearProgram& lp, const Vec6& committed, Vec6 direction,
+                 Caps* use) {
     // Measure the direction in units of what each row can do at most, so that s is of order
     // one however weak the thrusters along this direction are.
     double size = 0;
@@ -71,7 +119,18 @@ double solve_ray(LinearProgram& lp, const Vec6& committed, Vec6 direction, Caps*
     }
 
     LinearResult found;
-    solve_linear(lp, found);
+    solve_shared(layout, lp, found);
+    if (!found.feasible && layout.shared && largest_entry(committed) > 0) {
+        // Perhaps the caps are only shared out the wrong way for what is committed.
+        LinearProgram first = lp;
+        first.target = {};
+        for (std::size_t r = 0; r < 6; ++r) first.column[scale][r] = -committed[r];
+        first.upper[scale] = 1;
+        solve_shared(layout, first, found);
+        if (!found.feasible || found.x[scale] < 1 - 1e-9) return -1;
+        share_out(layout, found, true, lp);
+        solve_shared(layout, lp, found);
+    }
     if (!found.feasible) return -1;
     if (use) {
         for (std::size_t i = 0; i < scale; ++i) (*use)[i] = found.x[i];
@@ -97,12 +156,12 @@ double attainable_scale(const Layout& layout, const Caps& caps, const Vec6& comm
     for (std::size_t i = 0; i < layout.count; ++i) {
         const Vec6& a = layout.column[i];
         for (std::size_t r = 0; r < 6; ++r) lp.column[i][r] = a[r] * caps[i];
-        lp.upper[i] = caps[i] > 0 && !layout.stuck[i] ? 1 : 0;
+        lp.upper[i] = caps[i] > 0 && !layout.stuck[i] ? first_share(layout, i) : 0;
         if (layout.stuck[i]) {
             for (std::size_t r = 0; r < 6; ++r) base[r] -= lp.column[i][r];
         }
     }
-    return solve_ray(lp, base, possible ? wanted : Vec6{}, use);
+    return solve_ray(layout, lp, base, possible ? wanted : Vec6{}, use);
 }
 
 double attainable_scale(const Layout& layout, const Wrench& committed, const Wrench& direction,
@@ -134,7 +193,7 @@ Caps equal_caps(const Layout& layout) {
 // A thruster helps with pushing both ways only if the others can cancel it, so this is the
 // rank of those that take part in some combination adding up to nothing.
 int controllable_directions(const Layout& layout, const Caps& caps, Mat6& basis, int enough) {
-    std::array<bool, max_thrusters> cancels{};
+    std::array<bool, max_ways> cancels{};
     basis = {};
     int rank = 0;
     for (std::size_t i = 0; i < layout.count && rank < enough; ++i) {
@@ -217,11 +276,11 @@ Vec3 strongest_push(const Layout& layout, Vec3 way, Vec3 torque) {
             if (layout.stuck[i]) lp.target[r] -= part;
             else lp.column[i][r] = part;
         }
-        lp.upper[i] = layout.cap[i] > 0 && !layout.stuck[i] ? 1 : 0;
+        lp.upper[i] = layout.cap[i] > 0 && !layout.stuck[i] ? first_share(layout, i) : 0;
         lp.cost[i] = -dot(full_push(layout, i), way);
     }
     LinearResult found;
-    solve_linear(lp, found);
+    solve_shared(layout, lp, found);
     if (!found.feasible) return {};
     Vec3 force{};
     for (std::size_t i = 0; i < layout.count; ++i) {
@@ -239,7 +298,13 @@ Vec3 strongest_push(const Layout& layout) {
         if (layout.cap[j] <= 0) continue;
         const Vec3 way = normalized(full_push(layout, j));
         double total = 0;
-        for (std::size_t i = 0; i < layout.count; ++i) total += larger(0, dot(full_push(layout, i), way));
+        for (std::size_t i = 0; i < layout.count; i += layout.ways[i]) {
+            double most = 0;  // one thruster cannot push every way at once
+            for (std::size_t k = i; k < i + layout.ways[i]; ++k) {
+                most = larger(most, dot(full_push(layout, k), way));
+            }
+            total += most;
+        }
         std::size_t place = starts.size();
         for (std::size_t k = 0; k < starts.size(); ++k) {
             if (promise[k] > 0 && dot(starts[k], way) > 0.95) {

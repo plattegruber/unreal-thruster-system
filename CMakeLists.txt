@@ -43,6 +43,7 @@ set(JETSELECT_SOURCES
   ${PROJECT_SOURCE_DIR}/core/src/least_squares.cpp
   ${PROJECT_SOURCE_DIR}/core/src/linear_program.cpp
   ${PROJECT_SOURCE_DIR}/core/src/step.cpp
+  ${PROJECT_SOURCE_DIR}/core/src/swivel.cpp
   ${PROJECT_SOURCE_DIR}/core/src/validate.cpp)
 add_library(jetselect STATIC ${JETSELECT_SOURCES})
 add_library(jetselect::jetselect ALIAS jetselect)

@@ -14,8 +14,8 @@
 
 namespace jetselect::detail {
 
-// One column per thruster and one for the unknown scale in ray queries.
-inline constexpr std::size_t max_columns = max_thrusters + 1;
+// One column for each in a Layout and one for the unknown scale in ray queries.
+inline constexpr std::size_t max_columns = max_ways + 1;
 
 struct LinearProgram {
     std::size_t count = 0;

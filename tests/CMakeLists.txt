@@ -20,9 +20,11 @@ add_executable(jetselect_tests
   test_control_attitude.cpp
   test_control_automatic.cpp
   test_control_translation.cpp
+  test_gimbal_allocate.cpp
   test_guidance.cpp
   test_math.cpp
   test_no_allocation.cpp
+  test_onoff_allocate.cpp
   test_sim.cpp
   test_solver.cpp
   test_validate.cpp)

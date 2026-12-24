@@ -75,11 +75,6 @@ Vec3 no_longer_than(Vec3 v, double most) {
     return size > most ? v * (most / size) : v;
 }
 
-// Any unit vector square to the unit vector `v`.
-Vec3 square_to(Vec3 v) {
-    return normalized(cross(v, std::abs(v.x) < 0.7 ? Vec3{1, 0, 0} : Vec3{0, 1, 0}));
-}
-
 double angle_from_to(Vec3 a, Vec3 b) { return std::atan2(length(cross(a, b)), dot(a, b)); }
 
 // ---- Closing in on a goal, along a line ----------------------------------------------
