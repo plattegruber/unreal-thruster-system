@@ -157,7 +157,7 @@ There is little to tune, and the defaults are meant to be left alone at first.
 
 - **Turns and trips** speed up, then brake as late as the thrusters allow, keeping
   some braking power in hand: `Settings::authority_margin` is the share to plan with, 0.8 by
-  default. There is nothing else to tune.
+  default.
 - **If the real ship differs** from the one described, it still settles, but may overshoot once
   the margin is used up: at the default, from about 1.25 times the stated mass. Keep `body` up to
   date as fuel burns.
@@ -184,10 +184,11 @@ There is little to tune, and the defaults are meant to be left alone at first.
   our tests, and burn a good part of full thrust all the while. A few small fixed jets cure it.
 - **With `Attitude::hold`**, a ship that can push one way but not back may be left with some speed
   that way, from nozzles that push while they swing round.
-- **Passing through a point** always goes through the point, within the position tolerance, if the
-  ship can get there at all. The velocity comes second. If the ship cannot have it without backing
-  up a long way first, it goes through at another one. `arrived` means that it is through; then it
-  carries on at the velocity asked for until it gets another goal. A ship that has to turn a main
+- **Passing through a point** puts the point first, within the position tolerance, and the velocity
+  second. If the ship cannot have that velocity without backing up a long way first, it goes
+  through at another one. In 1440 passes with random ships and velocities, 15 missed the point at
+  first, nearly all with a main engine that has to be turned; those went back to it and finished
+  the route. `arrived` means that it is through; then it carries on at the velocity asked for until it gets another goal. A ship that has to turn a main
   engine often needs longer to pass at a given velocity than to stop there, because it has to turn
   round either way.
 - **`time_to_go`** is an estimate, and `infinity` if the ship cannot get there.

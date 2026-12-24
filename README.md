@@ -20,10 +20,10 @@ produces forces only: models, effects and animation are yours.
 
 ## Status
 
-Version 1 candidate. Everything declared in the headers is implemented. It has flown a few
-thousand simulated trips: turning, travelling, docking with a spinning station, following routes,
-with fixed, swivelling and on/off thrusters, on ships from a tonne to 100 km long. The tests run on
-GCC, Clang, AppleClang and MSVC.
+Version 1 candidate. Everything declared in the headers is implemented. The tests
+fly over 400 random trips and a set of planned ones in a simple simulator: turning, travelling,
+docking with a spinning station and following routes, with fixed, swivelling and on/off thrusters,
+on ships of up to 100 km. They run on GCC, Clang, AppleClang and MSVC.
 
 It has not flown in a real game yet. The Unreal plugin compiles against the source of Unreal Engine
 5.9, but nobody has run it in the editor so far. Its limits are listed under
