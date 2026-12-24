@@ -328,8 +328,15 @@ Vec3 swing_towards(const Mount& allowed, Vec3 from, Vec3 to, double reach) {
     return normalized(from * std::cos(reach) + across * std::sin(reach));
 }
 
+// The nearest direction in the plane of the hinge. For others, just the direction.
+Vec3 in_plane(const Mount& t, Vec3 direction) {
+    return normalized(direction - t.hinge * dot(t.hinge, direction));
+}
+
 // Sets up the set for x. `ahead` must be a direction the thruster may point in.
 void shape_set(Mount& t) {
+    // It comes from the last pass. Rounding would lift it out of the plane a little more each time.
+    t.ahead = in_plane(t, t.ahead);
     if (t.least > 0) {
         const Lens lens = lens_between(t.middle, t.half, t.ahead, 45_deg);
         const double leaning = dot(lens.middle, t.ahead);
@@ -729,11 +736,6 @@ struct Planner {
     }
 };
 
-// The direction within the plane of a hinge. For others, the direction itself.
-Vec3 in_plane(const Mount& t, Vec3 direction) {
-    return normalized(direction - t.hinge * dot(t.hinge, direction));
-}
-
 // The directions a thruster can take given enough time.
 void set_travel(const Thruster& thruster, Vec3 gimbal, Mount& t) {
     const Vec3 nominal = normalized(thruster.direction);
@@ -846,7 +848,7 @@ void steer(const Ship& ship, const Vec6& request, double dt, Steering& s) {
         reach[i] = smaller(ship.thrusters[i].gimbal.max_rate * dt, pi);
         const double use = length(ideal[i]);
         held[i] = !(use > worth_turning * t.most) && !(t.least > 0);
-        goal[i] = held[i] ? now[i] : normalized(ideal[i]);
+        goal[i] = held[i] ? now[i] : in_plane(t, ideal[i]);
         any_worth_it = any_worth_it || !held[i];
         any_held = any_held || (held[i] && use > 0);
         if (use > 0 && angle_apart(now[i], normalized(ideal[i])) > reach[i]) ideal_is_near = false;
@@ -878,7 +880,7 @@ void steer(const Ship& ship, const Vec6& request, double dt, Steering& s) {
                 exact = true;
                 for (std::size_t i = 0; i < count; ++i) {
                     if (length(planner.result.x[i]) > 1e-9 * p.mount[i].most && moves[i]) {
-                        goal[i] = normalized(planner.result.x[i]);
+                        goal[i] = in_plane(travel[i], planner.result.x[i]);
                     }
                 }
                 break;
@@ -888,7 +890,7 @@ void steer(const Ship& ship, const Vec6& request, double dt, Steering& s) {
     if (!exact && ideal_is_near) {
         exact = true;
         for (std::size_t i = 0; i < count; ++i) {
-            if (moves[i] && !(ideal[i] == Vec3{})) goal[i] = normalized(ideal[i]);
+            if (moves[i] && !(ideal[i] == Vec3{})) goal[i] = in_plane(travel[i], ideal[i]);
         }
     }
     s.iterations += planner.result.iterations;

@@ -261,30 +261,46 @@ TEST_CASE("gimbal: as good as trying every angle") {
     CHECK(worse <= 1);
 }
 
+namespace {
+
+// All kinds of movable thrusters and all kinds of requests, with the rules checked every time.
+void put_to_the_test(int number, double nudge = 0) {
+    INFO("ship " << number);
+    Random random(43'000'000u + static_cast<unsigned>(number));
+    Ship ship = any_movable_ship(random, random.power_of_ten(-2, 1), 24, false);
+    for (Thruster& t : ship.thrusters) {
+        const int kind = random.below(12);
+        if (kind == 0) t.availability = Availability::Disabled;
+        if (kind == 1) t.availability = Availability::StuckOn;
+        if (kind <= 4) t.min_thrust = random.between(0, 0.6) * t.max_thrust;
+        if (kind >= 3 && kind <= 6) t.max_throttle_rate = random.power_of_ten(-1, 1);
+        if (kind == 7) t.throttling = Throttling::OnOff;
+        if (kind == 8) t.gimbal.max_rate = infinity;
+        t.position = t.position * (1 + nudge);
+    }
+    if (random.below(4) == 0) ship.settings.objective = Objective::MinimumFuel;
+    Bench bench{.ship = ship};
+    Wrench wanted{};
+    for (int tick = 0; tick < 40; ++tick) {
+        INFO("tick " << tick);
+        if (tick % 8 == 0) wanted = any_wrench(random, ship, random.power_of_ten(-2, 0.5));
+        if (tick % 16 == 0) wanted = attainable_wrench(random, ship, 0.5);
+        const Allocation a = bench.ask(wanted, random.power_of_ten(-3, -0.5));
+        CHECK(a.status != Status::InvalidInput);
+    }
+}
+
+}  // namespace
+
 TEST_CASE("gimbal: the rules of the hardware hold for any ship, request and tick") {
-    for (int i = 0; i < 150; ++i) {
-        INFO("ship " << i);
-        Random random(43'000'000u + static_cast<unsigned>(i));
-        Ship ship = any_movable_ship(random, random.power_of_ten(-2, 1), 24, false);
-        for (Thruster& t : ship.thrusters) {
-            const int kind = random.below(12);
-            if (kind == 0) t.availability = Availability::Disabled;
-            if (kind == 1) t.availability = Availability::StuckOn;
-            if (kind <= 4) t.min_thrust = random.between(0, 0.6) * t.max_thrust;
-            if (kind >= 3 && kind <= 6) t.max_throttle_rate = random.power_of_ten(-1, 1);
-            if (kind == 7) t.throttling = Throttling::OnOff;
-            if (kind == 8) t.gimbal.max_rate = infinity;
-        }
-        if (random.below(4) == 0) ship.settings.objective = Objective::MinimumFuel;
-        Bench bench{.ship = ship};
-        Wrench wanted{};
-        for (int tick = 0; tick < 40; ++tick) {
-            INFO("tick " << tick);
-            if (tick % 8 == 0) wanted = any_wrench(random, ship, random.power_of_ten(-2, 0.5));
-            if (tick % 16 == 0) wanted = attainable_wrench(random, ship, 0.5);
-            const Allocation a = bench.ask(wanted, random.power_of_ten(-3, -0.5));
-            CHECK(a.status != Status::InvalidInput);
-        }
+    for (int i = 0; i < 150; ++i) put_to_the_test(i);
+}
+
+TEST_CASE("gimbal: the rules hold however the numbers happen to be rounded") {
+    // Two ships with hinged engines that have a minimum. In one try out of twenty, rounding error
+    // used to grow until the solver took such an engine to point out of the plane of its hinge.
+    for (const int ship : {51, 412}) {
+        for (int i = 1; i <= 30; ++i) put_to_the_test(ship, 1e-13 * i);
     }
 }
 
