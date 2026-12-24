@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: GCC, os: ubuntu-24.04, cxx: g++ }
+          - { name: Clang, os: ubuntu-24.04, cxx: clang++ }
+          - { name: Clang sanitizers, os: ubuntu-24.04, cxx: clang++, flags: "-fsanitize=address,undefined -fno-sanitize-recover=all" }
+          - { name: MSVC, os: windows-2022, cxx: cl }
+          - { name: AppleClang, os: macos-latest, cxx: clang++ }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        env:
+          CXX: ${{ matrix.cxx }}
+          CXXFLAGS: ${{ matrix.flags }}
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
