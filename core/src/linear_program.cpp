@@ -90,10 +90,11 @@ struct Simplex {
             if (in_basis[j] || upper[j] <= 0) continue;
             const double d = reduced_cost(j);
             const double gain = at_upper[j] ? d : -d;
+            if (!(gain > best_gain)) continue;
             // Rounding error scales with the terms that make up the difference.
             double magnitude = std::abs(cost[j]) + 1e-4 * largest_cost;
             for (std::size_t r = 0; r < 6; ++r) magnitude += std::abs(price[r] * column[j][r]);
-            if (gain > cost_tolerance * magnitude && gain > best_gain) {
+            if (gain > cost_tolerance * magnitude) {
                 best = j;
                 best_gain = gain;
                 if (first) return best;

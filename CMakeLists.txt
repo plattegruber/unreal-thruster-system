@@ -37,6 +37,7 @@ set(JETSELECT_SOURCES
   ${PROJECT_SOURCE_DIR}/core/src/allocate.cpp
   ${PROJECT_SOURCE_DIR}/core/src/analysis.cpp
   ${PROJECT_SOURCE_DIR}/core/src/attainable.cpp
+  ${PROJECT_SOURCE_DIR}/core/src/control.cpp
   ${PROJECT_SOURCE_DIR}/core/src/guidance.cpp
   ${PROJECT_SOURCE_DIR}/core/src/layout.cpp
   ${PROJECT_SOURCE_DIR}/core/src/least_squares.cpp

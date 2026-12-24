@@ -382,8 +382,10 @@ TEST_CASE("allocate: garbage in memory is survivable") {
     check_thrusts(a, {30, 30, 0, 0});
 }
 
-TEST_CASE("step: allocates even while control is a stub") {
+TEST_CASE("step: nothing asked for, nothing fired") {
     const StepResult r = step(make_beam(), {}, {}, {}, dt);
     REQUIRE(r.thrusters.size() == 4);
+    CHECK(r.report.status == Status::Ok);
+    for (const ThrusterOutput& t : r.thrusters) CHECK(t.thrust == 0);
     CHECK(r.memory.steps == 1);
 }

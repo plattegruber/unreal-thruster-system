@@ -265,3 +265,32 @@ TEST_CASE("estimates: a turn never beats its own acceleration limit") {
         }
     }
 }
+
+// ---- Helpers that control() relies on ------------------------------------------------
+
+TEST_CASE("strongest push: finds the main engine, and what is left of it while turning") {
+    using namespace jetselect::detail;
+    Ship ship{.body = {.mass = 1, .inertia = Mat3::diagonal(1, 1, 1)}};
+    ship.thrusters.push_back({.position = {0, 0, -2}, .direction = {0, 0, 1}, .max_thrust = 1000});
+    for (const double way : {-1.0, 1.0}) {
+        for (const double end : {-2.0, 2.0}) {
+            ship.thrusters.push_back(
+                {.position = {0, 0, end}, .direction = {way, 0, 0}, .max_thrust = 10});
+        }
+    }
+    const Layout layout = make_layout(ship);
+    // The jets could add 0.02 % by pulling it to one side. Finding that is not required.
+    const Vec3 best = strongest_push(layout);
+    CHECK(std::abs(best.z - 1000) < 1e-6);
+    CHECK(length(best) < std::hypot(1000, 20) + 1e-6);
+
+    // 40 N·m about y takes all jets there are for it. The engine does not mind.
+    const Vec3 busy = strongest_push(layout, {0, 0, 1}, {0, 40, 0});
+    CHECK(length(busy - Vec3{0, 0, 1000}) < 1e-6);
+    CHECK(strongest_push(layout, {0, 0, 1}, {0, 41, 0}) == Vec3{});
+
+    // It can push both ways along x only.
+    const Reach reach = force_reach(layout);
+    CHECK(reach.rank == 1);
+    CHECK(length(reach.keep * Vec3{3, 4, 5} - Vec3{3, 0, 0}) < 1e-9);
+}

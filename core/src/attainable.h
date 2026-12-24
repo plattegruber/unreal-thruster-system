@@ -6,6 +6,8 @@
 
 namespace jetselect::detail {
 
+using Caps = std::array<double, max_thrusters>;
+
 // What happens to the parts of the wrench that the question is not about.
 enum class Rest {
     Zero,  // the wrench must be exactly committed + s * direction
@@ -26,15 +28,41 @@ enum class Rest {
 //
 // Disabled thrusters are left out and stuck ones fire at their caps. Throttle rates,
 // min_thrust and gimbals are not considered.
+//
+// On return `use`, if given, holds each thruster's thrust as a share of its cap.
 double attainable_scale(const Layout& layout, const Wrench& committed, const Wrench& direction,
-                        Rest rest = Rest::Zero);
+                        Rest rest = Rest::Zero, Caps* use = nullptr);
 
 // The same with each cap (in units of Layout::force_scale) replaced by `caps`. Used to ask
-// "at any thrust?" and "without this thruster?". On return `use`, if given, holds each
-// thruster's thrust as a share of its cap.
-double attainable_scale(const Layout& layout, const std::array<double, max_thrusters>& caps,
-                        const Vec6& committed, const Vec6& direction,
-                        std::array<double, max_thrusters>* use = nullptr);
+// "at any thrust?" and "without this thruster?".
+double attainable_scale(const Layout& layout, const Caps& caps, const Vec6& committed,
+                        const Vec6& direction, Caps* use = nullptr);
+
+// Caps of one for every thruster that can be throttled. With these, "can it be done?" does
+// not depend on how strong the thrusters are.
+Caps equal_caps(const Layout& layout);
+
+// How many independent directions the ship can push along both ways, and which: the first
+// rows of `basis`, orthonormal and in scaled units. Stops early on reaching `enough`.
+int controllable_directions(const Layout& layout, const Caps& caps, Mat6& basis, int enough = 6);
+
+// The torques or forces the ship can make both ways, as the matrix that keeps those and
+// removes the rest. With Rest::Zero they must come without any of the other. `rank` is how
+// many axes that is.
+struct Reach {
+    Mat3 keep{};
+    int rank = 0;
+};
+Reach torque_reach(const Layout& layout, Rest rest);
+Reach force_reach(const Layout& layout);
+
+// The strongest force the ship can make without any torque, in N along body axes. Usually
+// that is the main engine, trimmed by whatever it takes to balance it.
+Vec3 strongest_push(const Layout& layout);
+
+// The force that pushes hardest along the unit vector `way` while the ship makes `torque`. It
+// need not point exactly along `way`. Zero if the torque is out of reach.
+Vec3 strongest_push(const Layout& layout, Vec3 way, Vec3 torque);
 
 // Rotation from rest to rest through `angle` (>= 0) about the unit body axis `axis`, as fast
 // as the thrusters allow: full acceleration, then full braking. Seconds; infinity if the

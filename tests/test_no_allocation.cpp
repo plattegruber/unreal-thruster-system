@@ -54,6 +54,9 @@ TEST_CASE("no public function allocates") {
         const Wrench wild = any_wrench(random, ship, 1);
         const Command command{.attitude = Attitude::hold(),
                               .translation = Translation::velocity({.velocity = {0, 0, 1}})};
+        const Command trip{.attitude = Attitude::automatic(),
+                           .translation = Translation::go_to({.target = {.position = {0, 9, 0}},
+                                                              .control_point = Vec3{1, 0, 0}})};
         guidance::Route route;
         route.waypoints.push_back({.target = {.position = {1, 2, 3}}});
 
@@ -63,6 +66,7 @@ TEST_CASE("no public function allocates") {
         sink += allocate(broken, wild, {}, 0.01).propellant_flow;
         sink += control(ship, {}, command, {}, 0.01).desired.force.x;
         sink += step(ship, {}, command, {}, 0.01).memory.thrust[0];
+        sink += step(ship, {}, trip, {}, 0.01).memory.thrust[0];
         Autopilot pilot{ship};
         sink += pilot.step({}, command, 0.01).memory.thrust[0];
         sink += analyze(ship).force[0].positive;

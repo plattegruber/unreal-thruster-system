@@ -11,8 +11,6 @@ namespace jetselect {
 namespace detail {
 namespace {
 
-using Caps = std::array<double, max_thrusters>;
-
 constexpr double not_a_number = std::numeric_limits<double>::quiet_NaN();
 
 Wrench along_axis(std::size_t row, double size) {
@@ -25,56 +23,6 @@ Vec6 unit_vector(std::size_t row, double sign) {
     Vec6 v{};
     v[row] = sign;
     return v;
-}
-
-// Caps of one for every thruster that can be throttled. With these, "can it be done?" does
-// not depend on how strong the thrusters are.
-Caps equal_caps(const Layout& layout) {
-    Caps caps{};
-    for (std::size_t i = 0; i < layout.count; ++i) {
-        caps[i] = layout.cap[i] > 0 && !layout.stuck[i] ? 1 : 0;
-    }
-    return caps;
-}
-
-// Grows `basis` (orthonormal, `rank` long) by `v` if v is not already in its span.
-void extend_basis(Mat6& basis, int& rank, Vec6 v) {
-    for (int pass = 0; pass < 2; ++pass) {
-        for (std::size_t k = 0; k < static_cast<std::size_t>(rank); ++k) {
-            const double along = dot6(basis[k], v);
-            for (std::size_t r = 0; r < 6; ++r) v[r] -= along * basis[k][r];
-        }
-    }
-    const double size = std::sqrt(dot6(v, v));
-    if (rank == 6 || size < 1e-6) return;
-    for (std::size_t r = 0; r < 6; ++r) basis[static_cast<std::size_t>(rank)][r] = v[r] / size;
-    ++rank;
-}
-
-// How many independent directions the ship can push along both ways. A thruster helps
-// with that only if the others can cancel it, so this is the rank of those that take part
-// in some combination adding up to nothing. Stops early on reaching `enough`.
-int count_controllable(const Layout& layout, const Caps& caps, int enough = 6) {
-    std::array<bool, max_thrusters> cancels{};
-    Mat6 basis{};
-    int rank = 0;
-    for (std::size_t i = 0; i < layout.count && rank < enough; ++i) {
-        if (cancels[i] || caps[i] <= 0) continue;
-        Caps others = caps;
-        others[i] = 0;
-        Vec6 opposite = layout.column[i];
-        for (double& entry : opposite) entry = -entry;
-        Caps use{};
-        if (!(attainable_scale(layout, others, Vec6{}, opposite, &use) > 0)) continue;
-        cancels[i] = true;
-        extend_basis(basis, rank, layout.column[i]);
-        for (std::size_t j = 0; j < layout.count; ++j) {
-            if (use[j] <= 1e-9 || cancels[j]) continue;
-            cancels[j] = true;
-            extend_basis(basis, rank, layout.column[j]);
-        }
-    }
-    return rank;
 }
 
 // Marks the thrusters without which a pure push along `direction` is impossible.
@@ -114,7 +62,8 @@ LayoutReport analyze(const Ship& ship) {
     const Caps caps = equal_caps(layout);
     std::array<bool, max_thrusters> critical{};
 
-    report.controllable_axes = count_controllable(layout, caps);
+    Mat6 basis;
+    report.controllable_axes = controllable_directions(layout, caps, basis);
 
     for (std::size_t row = 0; row < 6; ++row) {
         const std::size_t axis = row % 3;
@@ -151,7 +100,8 @@ LayoutReport analyze(const Ship& ship) {
         if (!critical[i] && caps[i] > 0 && report.controllable_axes > 0) {
             Caps without = caps;
             without[i] = 0;
-            critical[i] = count_controllable(layout, without, report.controllable_axes) <
+            critical[i] = controllable_directions(layout, without, basis,
+                                                  report.controllable_axes) <
                           report.controllable_axes;
         }
         if (critical[i]) {

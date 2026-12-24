@@ -62,9 +62,6 @@ Flown fly_for(double seconds, fake::Body body, const FlightOrder& order,
 
         const BodyReading self = read_body(body);
         const Wrench net = fly(flight, ship, self, order, targets, frame, dt);
-        if (flight.result.report.status == Status::NotImplemented) {
-            SKIP("jetselect::control() is still a stub");
-        }
         push_body<fake::DVector>(body, self.state.orientation, net);
         body.advance(dt);
     }

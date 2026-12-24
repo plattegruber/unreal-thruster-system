@@ -1,24 +1,6 @@
 #include "jetselect/step.h"
 
-#include "jetselect/validate.h"
-
 namespace jetselect {
-namespace {
-
-bool is_valid_dt(double dt) { return is_finite(dt) && dt > 0; }
-
-}  // namespace
-
-// A stub. Inputs are checked for real, but no goal is turned into a force or torque yet.
-ControlResult control(const Ship& ship, const BodyState& state, const Command& command,
-                      const Memory& memory, double dt) {
-    ControlResult result;
-    result.memory = memory;
-    const bool valid = is_valid_dt(dt) && validate(ship).ok() && validate(state).ok() &&
-                       validate(command).ok();
-    result.status = valid ? Status::NotImplemented : Status::InvalidInput;
-    return result;
-}
 
 StepResult step(const Ship& ship, const BodyState& state, const Command& command,
                 const Memory& memory, double dt) {

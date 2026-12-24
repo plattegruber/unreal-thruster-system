@@ -29,6 +29,17 @@ public:
         }
     }
 
+    // Any direction, with a length in this range. Never draw two numbers as arguments of the
+    // same call or operator: compilers differ in which they evaluate first.
+    Vec3 vector(double low, double high) {
+        const double size = between(low, high);
+        return direction() * size;
+    }
+    Quat orientation() {
+        const double angle = between(0, pi);
+        return Quat::from_axis_angle(direction(), angle);
+    }
+
 private:
     std::mt19937_64 bits_;
 };
@@ -62,7 +73,7 @@ inline Ship random_ship(Random& random, const ShipOptions& o) {
     const Vec3 axes[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
     const auto full = [&] { return static_cast<int>(ship.thrusters.size()) >= o.thrusters; };
     while (!full()) {
-        Thruster t{.position = random.direction() * (random.between(0.3, 1) * o.size),
+        Thruster t{.position = random.vector(0.3, 1) * o.size,
                    .direction = random.direction(),
                    .max_thrust = o.force * std::pow(10, -random.between(0, o.cap_decades))};
         int copies = 1;

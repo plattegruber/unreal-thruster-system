@@ -84,6 +84,9 @@ All three are pure functions. Whatever must survive to the next tick (gimbal ang
 solver's starting point) is in `Memory`: start with `Memory{}` and pass back the one you
 were given. It is a plain value, so saving, replaying and rolling back are copies.
 
+`state` and a moving target must be from the same instant. If the target is a tick older than
+the ship, the ship settles that much to one side.
+
 `Autopilot` (`autopilot.h`) carries `Memory` for you and does nothing else.
 
 ## Reading the result (`result.h`)
@@ -123,6 +126,31 @@ All of these are tested, on thousands of random ships where that makes sense.
 - If the request is attainable, `achieved` equals `requested` to within a millionth.
 - If it is not, `Settings::priority` decides what gives way and the report says by how much.
   A part that no thruster can produce is left out; the rest is still delivered.
+
+## What to expect from the controller
+
+- **Turns and trips** speed up, then brake as late as the thrusters allow, keeping
+  some braking power in hand: `Settings::authority_margin` is the share to plan with, 0.8 by
+  default. There is nothing else to tune.
+- **If the real ship differs** from the one described, it still settles, but may overshoot once
+  the margin is used up. Keep `body` up to date as fuel burns.
+- **There is no integrator.** A steady push the library is not told about, such as drag, leaves a
+  small constant offset. Gravity that pulls on ship and target alike does not matter.
+  `TargetPoint::acceleration` is where to tell it about the rest.
+- **Turning and travelling at once:** `Settings::priority` sets how much of the torque a turn may
+  take while there is a translation goal: all of it with `TorqueFirst`, half with `Balanced`,
+  a quarter with `ForceFirst`.
+- **`Attitude::automatic`** turns the direction of strongest push, usually the main engine, to
+  where it is needed, if that saves a good part of the time. It takes the attitude you prefer
+  when it is done. The small thrusters steer meanwhile.
+- **`arrived`** stays on for a ship that has settled. With automatic, the ship does not turn for
+  leftovers inside the tolerance, so choose tolerances you can live with.
+- **An engine with `min_thrust`** cannot stop more finely than one tick at its lowest thrust. Give
+  `go_to` tolerances wider than that or it will keep correcting.
+- **Very lopsided ships**, with hundreds of times less thrust or torque one way than another, may
+  fly past the target and need a second approach, most of all when they start out spinning.
+- **`time_to_go`** is an estimate, and `infinity` if the ship cannot get there.
+- **If a ship cannot do all of it**, it does the part that it can and reports `Underactuated`.
 
 ## What to expect at the limits
 

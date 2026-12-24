@@ -17,6 +17,9 @@ add_executable(jetselect_tests
   test_allocate_properties.cpp
   test_analysis.cpp
   test_api_contract.cpp
+  test_control_attitude.cpp
+  test_control_automatic.cpp
+  test_control_translation.cpp
   test_guidance.cpp
   test_math.cpp
   test_no_allocation.cpp

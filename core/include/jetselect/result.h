@@ -23,6 +23,11 @@ struct Memory {
     std::array<std::int8_t, max_thrusters> bound{};       // solver working set: -1, 0, +1
     Vec3 turn_axis{};                                       // steadies turns close to 180 degrees
     bool turning_to_burn = false;
+    Vec3 burn_direction{};                                  // where to push, reference frame
+    Vec3 aim{};                                             // last direction to point in, and
+    Vec3 aim_rate{};                                        // how fast it turns, rad/s
+    bool attitude_arrived = false;                          // keep arrival from flickering
+    bool translation_arrived = false;
 
     constexpr bool operator==(const Memory&) const = default;
 };

@@ -321,7 +321,7 @@ TEST_CASE("property: turning the ship and the request together changes nothing")
         ship.settings.priority = priorities[random.below(3)];
         const Wrench request = random.below(2) == 0 ? attainable_wrench(random, ship)
                                                     : any_wrench(random, ship, 0.5);
-        const Quat q = Quat::from_axis_angle(random.direction(), random.between(0, pi));
+        const Quat q = random.orientation();
         Ship turned = ship;
         turned.body.center_of_mass = rotate(q, ship.body.center_of_mass);
         for (Thruster& t : turned.thrusters) {
