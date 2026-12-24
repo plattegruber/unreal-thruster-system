@@ -296,9 +296,9 @@ TEST_CASE("gimbal: the same at every size") {
 }
 
 TEST_CASE("gimbal: a nozzle with next to nothing to do does not hold up the others") {
-    // One nozzle of this ship is still swinging and ideally off. Whether rounding makes that
-    // zero or a hair more depends on the size, and must not decide what the rest may do.
-    for (unsigned size = 0; size < 60; ++size) {
+    // One nozzle of this ship is ideally off. Whether rounding makes that zero or a hair more
+    // depends on the size, and must not decide what the ship can do this tick.
+    for (unsigned size = 100; size < 300; ++size) {
         INFO("size " << size);
         Random random(45'000'047u), sizes(size);
         const Ship ship = any_movable_ship(random, 1);

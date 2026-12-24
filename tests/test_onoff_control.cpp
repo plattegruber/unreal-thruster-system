@@ -79,7 +79,8 @@ TEST_CASE("on/off flight: turns end inside the tolerance and then the jets are q
 
 TEST_CASE("on/off flight: travelling and stopping with nothing but on/off jets") {
     const bool lopsided = GENERATE(false, true);
-    const Ship ship = on_off(lopsided ? lopsided_box() : small_box());
+    const Ship smooth = lopsided ? lopsided_box() : small_box();
+    const Ship ship = on_off(smooth);
     INFO("lopsided " << lopsided);
     SECTION("travel") {
         const Command command{

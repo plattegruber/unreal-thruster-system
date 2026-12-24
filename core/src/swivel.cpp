@@ -740,19 +740,15 @@ void steer(const Ship& ship, const Vec6& request, double dt, Steering& s) {
     }
     s.iterations += planner.result.iterations;
 
-    double busiest = 0;  // N
-    for (std::size_t i = 0; i < count; ++i) {
-        busiest = larger(busiest, length(ideal[i]) * layout.force_scale * p.mount[i].weight);
-    }
     for (std::size_t i = 0; i < count; ++i) {
         if (!moves[i]) continue;
         const Vec3 next = swing_towards(travel[i], now[i], goal[i], reach[i]);
         if (!(next == now[i])) s.gimbal[i] = gimbal_towards(ship.thrusters[i], travel[i], next);
-        if (exact || angle_apart(next, normalized(ideal[i])) <= 1e-9) continue;
+        // One that stays where it is, having next to nothing to do, is as good as a fixed one.
+        if (exact || held[i] || angle_apart(next, normalized(ideal[i])) <= 1e-9) continue;
         const double unit = layout.force_scale * travel[i].weight;
         const double use = length(ideal[i]) * unit;
-        // A cap that is only rounding error would still count as a thruster to work with.
-        const double enough = use > 1e-9 * busiest ? larger(use, s.minimum[i]) : 0;
+        const double enough = use > 0 ? larger(use, s.minimum[i]) : 0;
         s.highest[i] = smaller(s.highest[i], larger(s.lowest[i], enough));
     }
 }

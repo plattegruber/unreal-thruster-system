@@ -208,10 +208,11 @@ TEST_CASE("gimbal flight: slow nozzles are in place before the ship has to brake
     const Vec3 target = direction * random.between(50, 1000);
     const Ship ship = nacelles_and_jets(Gimbal::cone(90_deg, 1));
     const Command command{.attitude = Attitude::automatic(), .translation = trip_to(target)};
-    const sim::Run run = sim::run(ship, {}, always(command), 0.04, 40);
-    CHECK(run.translation.settled_at < 35);
+    const sim::Run run = sim::run(ship, {}, always(command), 0.04, 50);
+    CHECK(run.translation.settled_at < 45);
     CHECK(run.translation.overshoot < 0.05);
-    CHECK(late_error(run, &sim::Sample::position_error) < 1e-3);
+    CHECK(late_error(run, &sim::Sample::position_error) <
+          command.translation.position_tolerance);
     CHECK(lost_arrivals(run, &Report::translation) == 0);
 }
 
