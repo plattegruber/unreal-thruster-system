@@ -1,0 +1,18 @@
+sxe av
+sxe sov
+g
+.echo ==== where
+.lastevent
+.exr -1
+r
+ub @rip L18
+u @rip L6
+.echo ==== stack
+kn 30
+!teb
+.echo ==== locals
+.frame 0
+dv /t /v
+.frame 1
+dv /t /v
+q
