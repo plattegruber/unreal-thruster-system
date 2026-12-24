@@ -41,6 +41,13 @@ struct FlightMemory {
     jetselect::Memory memory{};
     jetselect::Ship ship{};
     jetselect::StepResult result{};
+    // World velocity when the target went missing. Kept, or the ship would drift with every nudge.
+    std::optional<jetselect::Vec3> velocity_when_lost = std::nullopt;
+
+    void forget() {
+        memory = jetselect::Memory{};
+        velocity_when_lost.reset();
+    }
 };
 
 // Flies one step and returns the force and torque to apply, body frame.

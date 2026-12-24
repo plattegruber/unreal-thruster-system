@@ -24,7 +24,7 @@
 		{
 			"Name": "JetselectEditor",
 			"Type": "Editor",
-			"LoadingPhase": "Default"
+			"LoadingPhase": "PostEngineInit"
 		}
 	]
 }

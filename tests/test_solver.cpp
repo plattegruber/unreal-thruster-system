@@ -1,8 +1,10 @@
-// The two solvers on their own, checked against the conditions that define an optimum.
+// The solvers on their own, checked against the conditions that define an optimum.
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 
+#include "closest.h"
 #include "least_squares.h"
 #include "linear_program.h"
 #include "random_ships.h"
@@ -88,6 +90,53 @@ TEST_CASE("least squares: any starting point leads to the same answer") {
             if (std::abs(cold.x[j] - warm.x[j]) > 1e-6) FAIL("differs at " << j);
         }
     }
+}
+
+TEST_CASE("closest point: nothing within the bounds would bring it closer") {
+    int most = 0;
+    for (int i = 0; i < 20'000; ++i) {
+        INFO("problem " << i);
+        Random random(400'000u + static_cast<unsigned>(i));
+        const LeastSquares source = random_least_squares(random);
+        ClosestProblem p;
+        p.count = source.count;
+        p.target = source.target;
+        ClosestResult r;
+        // Axes of very different strength, and thrusters of very different size.
+        Vec6 strength;
+        for (double& s : strength) s = random.power_of_ten(-7, 0);
+        for (std::size_t k = 0; k < p.count; ++k) {
+            const double size = random.power_of_ten(-3, 0);
+            for (std::size_t row = 0; row < 6; ++row) {
+                p.column[k][row] = source.column[k][row] * strength[row] * size;
+            }
+            p.lower[k] = source.lower[k];
+            p.upper[k] = source.upper[k];
+            r.x[k] = p.lower[k] + (p.upper[k] - p.lower[k]) * 0.5 * random.below(3);
+        }
+        for (std::size_t row = 0; row < 6; ++row) p.target[row] *= strength[row];
+        find_closest(p, r);
+        REQUIRE(r.converged);
+        most = std::max(most, r.iterations);
+
+        Vec6 left = p.target;
+        double terms = std::sqrt(dot6(left, left));
+        for (std::size_t k = 0; k < p.count; ++k) {
+            terms += std::sqrt(dot6(p.column[k], p.column[k])) * std::abs(r.x[k]);
+            for (std::size_t row = 0; row < 6; ++row) left[row] -= p.column[k][row] * r.x[k];
+        }
+        for (std::size_t k = 0; k < p.count; ++k) {
+            if (r.x[k] < p.lower[k] || r.x[k] > p.upper[k]) FAIL_CHECK("out of bounds");
+            const double pull = dot6(p.column[k], left);
+            const double room = pull > 0 ? p.upper[k] - r.x[k] : r.x[k] - p.lower[k];
+            const double size = std::sqrt(dot6(p.column[k], p.column[k]));
+            const double rounding = 1e-7 * std::sqrt(dot6(left, left)) + 1e-13 * terms;
+            if (std::abs(pull) > size * rounding && room > 1e-7) {
+                FAIL_CHECK("thruster " << k << " could bring it closer");
+            }
+        }
+    }
+    CHECK(most < 1000);
 }
 
 TEST_CASE("symmetric solve") {

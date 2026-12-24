@@ -135,6 +135,12 @@ namespace
 		return nullptr;
 	}
 
+	bool IsPartOf(const USceneComponent* Component, const void* Proxy)
+	{
+		const FBodyInstance* Body = FindBodyOf(Component);
+		return Body && GetProxy(*Body) == Proxy;
+	}
+
 	/** Position in metres and rotation, as seen from a body. Ignores scale. */
 	void ToLocal(const FTransform& BodyTransform, const FTransform& World, jetselect::Vec3& OutPoint, jetselect::Quat& OutRotation)
 	{
@@ -296,7 +302,6 @@ struct FJetselectFlight
 	const void* BodyProxy = nullptr;
 	uint32 RegistryVersion = 0;
 	double NextSearch = 0;
-	bool bTooManyThrusters = false;
 
 	uint32 LayoutSerial = 1;
 	uint32 CommandSerial = 1;
@@ -561,26 +566,22 @@ void UJetselectFlightComputerComponent::UpdateThrusters(FBodyInstance* Body)
 		FindThrusters(Found);
 		Found.RemoveAll([&F](const UJetselectThrusterComponent* Each)
 		{
-			return F.Slots.ContainsByPredicate([Each](const FSlot& Slot) { return Slot.Thruster == Each; });
+			return !IsPartOf(Each, F.BodyProxy) || F.Slots.ContainsByPredicate([Each](const FSlot& Slot) { return Slot.Thruster == Each; });
 		});
-		if (F.Slots.Num() + Found.Num() > static_cast<int32>(jetselect::max_thrusters))
+		const auto HasLeft = [](const FSlot& Slot) { return !Slot.bOnShip; };
+		if (F.Slots.Num() + Found.Num() > static_cast<int32>(jetselect::max_thrusters) && F.Slots.ContainsByPredicate(HasLeft))
 		{
-			// Make room by dropping the ones that have left. The rest get new numbers.
-			for (int32 Index = F.Slots.Num() - 1; Index >= 0; --Index)
+			// Make room by dropping the ones that have left. The rest get new numbers, which costs
+			// the solver its memory, so not unless there is room to be made.
+			F.Slots.RemoveAll(HasLeft);
+			for (FSlot& Slot : F.Slots)
 			{
-				if (!F.Slots[Index].bOnShip)
-				{
-					F.Slots.RemoveAt(Index);
-				}
-				else
-				{
-					F.Slots[Index].bOnShip = false;
-				}
+				Slot.bOnShip = false; // measure it again
 			}
 			F.Ship.thrusters.clear();
 			++F.LayoutSerial;
 		}
-		F.bTooManyThrusters = F.Slots.Num() + Found.Num() > static_cast<int32>(jetselect::max_thrusters);
+		// Any beyond the limit are ignored until one of these leaves.
 		for (UJetselectThrusterComponent* Each : Found)
 		{
 			if (F.Slots.Num() < static_cast<int32>(jetselect::max_thrusters))
@@ -600,8 +601,7 @@ void UJetselectFlightComputerComponent::UpdateThrusters(FBodyInstance* Body)
 		FSlot& Slot = F.Slots[Index];
 		jetselect::Thruster& Entry = F.Ship.thrusters[static_cast<std::size_t>(Index)];
 		UJetselectThrusterComponent* Thruster = Slot.Thruster.Get();
-		const FBodyInstance* ThrusterBody = Thruster && Thruster->IsRegistered() ? FindBodyOf(Thruster) : nullptr;
-		if (ThrusterBody == nullptr || GetProxy(*ThrusterBody) != F.BodyProxy)
+		if (Thruster == nullptr || !Thruster->IsRegistered() || !IsPartOf(Thruster, F.BodyProxy))
 		{
 			F.bLayoutChanged |= Slot.bOnShip;
 			Slot.bOnShip = false;
@@ -645,7 +645,7 @@ FBodyInstance* UJetselectFlightComputerComponent::DescribeShip(jetselect::Ship& 
 {
 	OutShip = jetselect::Ship();
 	OutShip.settings = MakeSettings(*this);
-	FindThrusters(OutThrusters);
+	OutThrusters.Reset();
 
 	FBodyInstance* Body = FindBody();
 	FTransform BodyTransform = GetOwner() ? GetOwner()->GetActorTransform() : FTransform::Identity;
@@ -654,12 +654,41 @@ FBodyInstance* UJetselectFlightComputerComponent::DescribeShip(jetselect::Ship& 
 		BodyTransform = Body->GetUnrealWorldTransform();
 		OutShip.body = ReadMass(*Body);
 	}
-	for (UJetselectThrusterComponent* Thruster : OutThrusters)
+	const auto Add = [&](UJetselectThrusterComponent* Thruster, jetselect::Vec3 Position, const jetselect::Quat& Rotation)
 	{
-		jetselect::Vec3 Position;
-		jetselect::Quat Rotation;
-		ToLocal(BodyTransform, Thruster->GetRestTransform(), Position, Rotation);
+		OutThrusters.Add(Thruster);
 		OutShip.thrusters.push_back(MakeThruster(*Thruster, Position, Rotation));
+	};
+
+	// In flight, the thrusters in use, as they were measured then. Measuring again would give
+	// slightly different numbers each time the ship has moved.
+	const FJetselectFlight& F = *Flight;
+	if (Body && GetProxy(*Body) == F.BodyProxy)
+	{
+		const std::size_t Count = FMath::Min(static_cast<std::size_t>(F.Slots.Num()), F.Ship.thrusters.size());
+		for (std::size_t Index = 0; Index < Count; ++Index)
+		{
+			const FSlot& Slot = F.Slots[static_cast<int32>(Index)];
+			UJetselectThrusterComponent* Thruster = Slot.Thruster.Get();
+			if (Slot.bOnShip && Thruster && IsPartOf(Thruster, F.BodyProxy))
+			{
+				Add(Thruster, F.Ship.thrusters[Index].position, Slot.Rotation);
+			}
+		}
+	}
+
+	TArray<UJetselectThrusterComponent*> Found;
+	FindThrusters(Found);
+	for (UJetselectThrusterComponent* Thruster : Found)
+	{
+		const bool bFits = OutThrusters.Num() < static_cast<int32>(jetselect::max_thrusters);
+		if (bFits && !OutThrusters.Contains(Thruster) && (Body == nullptr || IsPartOf(Thruster, GetProxy(*Body))))
+		{
+			jetselect::Vec3 Position;
+			jetselect::Quat Rotation;
+			ToLocal(BodyTransform, Thruster->GetRestTransform(), Position, Rotation);
+			Add(Thruster, Position, Rotation);
+		}
 	}
 	return Body;
 }
@@ -695,26 +724,32 @@ TArray<FString> UJetselectFlightComputerComponent::CheckSetup()
 		}
 	}
 
-	if (Thrusters.IsEmpty())
+	TArray<UJetselectThrusterComponent*> Found;
+	FindThrusters(Found);
+	if (Found.IsEmpty())
 	{
 		Problems.Add(TEXT("There are no Jetselect Thrusters on this actor or on actors attached to it."));
 	}
-	if (Thrusters.Num() > static_cast<int32>(jetselect::max_thrusters))
-	{
-		Problems.Add(FString::Printf(TEXT("There are %d thrusters, and only %d are used. Raise JETSELECT_MAX_THRUSTERS in JetselectCore.Build.cs."),
-			Thrusters.Num(), static_cast<int32>(jetselect::max_thrusters)));
-	}
-	for (const UJetselectThrusterComponent* Thruster : Thrusters)
+	int32 Attached = 0;
+	for (const UJetselectThrusterComponent* Thruster : Found)
 	{
 		if (Thruster->MaxThrust <= 0)
 		{
 			Problems.Add(FString::Printf(TEXT("%s has no Max Thrust, so it does nothing."), *Thruster->GetName()));
 		}
-		const FBodyInstance* ThrusterBody = FindBodyOf(Thruster);
-		if (Body && (ThrusterBody == nullptr || GetProxy(*ThrusterBody) != GetProxy(*Body)))
+		if (Body == nullptr || IsPartOf(Thruster, GetProxy(*Body)))
+		{
+			++Attached;
+		}
+		else
 		{
 			Problems.Add(FString::Printf(TEXT("%s is not attached to the ship's body, so it does nothing."), *Thruster->GetName()));
 		}
+	}
+	if (Attached > Thrusters.Num())
+	{
+		Problems.Add(FString::Printf(TEXT("There are %d thrusters, and only %d are used. Raise JETSELECT_MAX_THRUSTERS in JetselectCore.Build.cs."),
+			Attached, Thrusters.Num()));
 	}
 
 	if (Body)
@@ -726,8 +761,48 @@ TArray<FString> UJetselectFlightComputerComponent::CheckSetup()
 			const bool bNamed = Each.thruster < static_cast<std::size_t>(Thrusters.Num());
 			Problems.Add(bNamed ? FString::Printf(TEXT("%s: %s"), *Thrusters[static_cast<int32>(Each.thruster)]->GetName(), *Text) : Text);
 		}
+		CheckOrder(*Body, Problems);
 	}
 	return Problems;
+}
+
+void UJetselectFlightComputerComponent::CheckOrder(const FBodyInstance& Body, TArray<FString>& Problems) const
+{
+	const FlightOrder Order = MakeOrder(Body, IsValid(ReferenceFrame));
+	Targets Seen;
+	const auto Find = [&](const USceneComponent* Component, std::optional<Target>& Out, const TCHAR* What)
+	{
+		if (!IsValid(Component))
+		{
+			Problems.Add(FString::Printf(TEXT("The %s order needs a target, and it has none."), What));
+			return;
+		}
+		if (IsPartOf(Component, GetProxy(Body)))
+		{
+			Problems.Add(FString::Printf(TEXT("The target of the %s order, %s, is part of the ship itself."), What, *Component->GetName()));
+			return;
+		}
+		const FTransform World = Component->GetComponentTransform();
+		Out.emplace();
+		Out->body.position = metres(World.GetLocation());
+		Out->body.orientation = rotation(World.GetRotation());
+	};
+	if (follows_target(Order.attitude))
+	{
+		Find(Command.AttitudeTarget, Seen.attitude, TEXT("attitude"));
+	}
+	if (follows_target(Order.translation))
+	{
+		Find(Command.TranslationTarget, Seen.translation, TEXT("translation"));
+	}
+
+	jetselect::BodyState Self;
+	Self.position = metres(Body.GetUnrealWorldTransform().GetLocation());
+	Self.orientation = rotation(Body.GetUnrealWorldTransform().GetRotation());
+	for (const jetselect::ProblemReport& Each : jetselect::validate(make_command(Order, Self, Seen, Frame(), {})).problems)
+	{
+		Problems.Add(FString::Printf(TEXT("The order: %s"), UTF8_TO_TCHAR(jetselect::describe(Each.problem))));
+	}
 }
 
 // ---- Orders ----
@@ -896,6 +971,40 @@ void UJetselectFlightComputerComponent::SetPilotInput(FVector Translation, FVect
 
 // ---- Every frame ----
 
+FlightOrder UJetselectFlightComputerComponent::MakeOrder(const FBodyInstance& Body, bool bHasFrame) const
+{
+	FlightOrder Order;
+	Order.attitude = Convert(Command.Attitude);
+	Order.body_axis = plain(Command.BodyAxis);
+	Order.aim = plain(Command.Aim);
+	Order.aim_place = Place{metres(Command.Aim), Command.bPlacesMoveWithFrame && bHasFrame};
+	Order.orientation = rotation(Command.Rotation);
+	Order.body_rate = plain(Command.BodyRate) * RadiansPerDegree;
+	Order.body_torque = plain(Command.BodyTorque);
+	Order.max_turn_rate = OrInfinite(MaxTurnRate * RadiansPerDegree);
+	Order.angle_tolerance = FMath::Max(AngleTolerance, 0.001) * RadiansPerDegree;
+	Order.turn_to_burn = bTurnToBurn;
+
+	Order.translation = Convert(Command.Translation);
+	Order.velocity = metres(Command.Velocity);
+	Order.place = Place{metres(Command.Location), Command.bPlacesMoveWithFrame && bHasFrame};
+	Order.offset = metres(Command.TargetOffset);
+	Order.body_velocity = metres(Command.Velocity);
+	Order.body_force = plain(Command.BodyForce);
+	Order.max_speed = OrInfinite(metres(Command.MaxSpeed));
+	Order.position_tolerance = metres(FMath::Max(PositionTolerance, 0.001));
+	Order.velocity_tolerance = metres(FMath::Max(VelocityTolerance, 0.001));
+	Order.external_acceleration = metres(ExternalAcceleration);
+	if (IsValid(Command.ControlPoint))
+	{
+		jetselect::Vec3 Point;
+		jetselect::Quat Unused;
+		ToLocal(Body.GetUnrealWorldTransform(), Command.ControlPoint->GetComponentTransform(), Point, Unused);
+		Order.control_point = Point;
+	}
+	return Order;
+}
+
 void UJetselectFlightComputerComponent::BeforePhysics(FPhysScene_Chaos* Scene, float DeltaTime)
 {
 	FJetselectFlight& F = *Flight;
@@ -933,41 +1042,9 @@ void UJetselectFlightComputerComponent::BeforePhysics(FPhysScene_Chaos* Scene, f
 	Input.Ship = F.Ship;
 	Input.Frame = F.Track(FrameRoot, F.FrameSampler, FrameEnd, DeltaTime);
 
-	FlightOrder Order;
-	Order.attitude = Convert(Command.Attitude);
-	Order.body_axis = plain(Command.BodyAxis);
-	Order.aim = plain(Command.Aim);
-	Order.aim_place = Place{metres(Command.Aim), Command.bPlacesMoveWithFrame && Input.Frame.bValid};
-	Order.orientation = rotation(Command.Rotation);
-	Order.body_rate = plain(Command.BodyRate) * RadiansPerDegree;
-	Order.body_torque = plain(Command.BodyTorque);
-	Order.max_turn_rate = OrInfinite(MaxTurnRate * RadiansPerDegree);
-	Order.angle_tolerance = FMath::Max(AngleTolerance, 0.001) * RadiansPerDegree;
-	Order.turn_to_burn = bTurnToBurn;
-
-	Order.translation = Convert(Command.Translation);
-	Order.velocity = metres(Command.Velocity);
-	Order.place = Place{metres(Command.Location), Command.bPlacesMoveWithFrame && Input.Frame.bValid};
-	Order.offset = metres(Command.TargetOffset);
-	Order.body_velocity = metres(Command.Velocity);
-	Order.body_force = plain(Command.BodyForce);
-	Order.max_speed = OrInfinite(metres(Command.MaxSpeed));
-	Order.position_tolerance = metres(FMath::Max(PositionTolerance, 0.001));
-	Order.velocity_tolerance = metres(FMath::Max(VelocityTolerance, 0.001));
-	Order.external_acceleration = metres(ExternalAcceleration);
-	if (IsValid(Command.ControlPoint))
-	{
-		jetselect::Vec3 Point;
-		jetselect::Quat Unused;
-		ToLocal(Body->GetUnrealWorldTransform(), Command.ControlPoint->GetComponentTransform(), Point, Unused);
-		Order.control_point = Point;
-	}
-	Input.Order = Order;
-
-	const bool bAims = Order.attitude == AttitudeOrder::PointAtTarget || Order.attitude == AttitudeOrder::MatchTarget;
-	const bool bFollows = Order.translation == TranslationOrder::GoToTarget || Order.translation == TranslationOrder::MatchTarget;
-	Input.AttitudeTarget = F.Track(bAims ? Command.AttitudeTarget.Get() : nullptr, F.AttitudeSampler, FrameEnd, DeltaTime);
-	Input.TranslationTarget = F.Track(bFollows ? Command.TranslationTarget.Get() : nullptr, F.TranslationSampler, FrameEnd, DeltaTime);
+	Input.Order = MakeOrder(*Body, Input.Frame.bValid);
+	Input.AttitudeTarget = F.Track(follows_target(Input.Order.attitude) ? Command.AttitudeTarget.Get() : nullptr, F.AttitudeSampler, FrameEnd, DeltaTime);
+	Input.TranslationTarget = F.Track(follows_target(Input.Order.translation) ? Command.TranslationTarget.Get() : nullptr, F.TranslationSampler, FrameEnd, DeltaTime);
 }
 
 void UJetselectFlightComputerComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)

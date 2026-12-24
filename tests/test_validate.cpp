@@ -88,6 +88,24 @@ TEST_CASE("thruster problems are reported against the right thruster") {
     }
 }
 
+TEST_CASE("what does not apply to a thruster is not checked") {
+    Ship ship = valid_ship();
+    Thruster& t = ship.thrusters[1];
+    SECTION("on/off thrusters have no minimum and no throttle rate") {
+        t.throttling = Throttling::OnOff;
+        t.min_thrust = 2 * t.max_thrust;
+        t.max_throttle_rate = 0;
+    }
+    SECTION("locked hinge") { t.gimbal = Gimbal::hinge({1, 0, 0}, 0, 0, 1); }
+    SECTION("locked cone") { t.gimbal = Gimbal::cone(0, 1); }
+    CHECK(validate(ship).ok());
+    ship.settings.priority = Priority::ForceFirst;
+    const Allocation a = allocate(ship, {.force = t.direction * t.max_thrust}, {}, 0.02);
+    CHECK(a.status != Status::InvalidInput);
+    CHECK(a.thrusters[1].thrust > 0);
+    CHECK(a.thrusters[1].gimbal == Vec3{});
+}
+
 TEST_CASE("too many thrusters is an error, not a silent truncation") {
     Ship ship = valid_ship();
     const Thruster spare = ship.thrusters[0];

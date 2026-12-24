@@ -6,6 +6,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include "../examples/example_ship.h"
 #include "control_ships.h"
 
 using namespace test;
@@ -100,7 +101,9 @@ TEST_CASE("on/off flight: travelling and stopping with nothing but on/off jets")
         const BodyState start{.velocity = {1, 2, 3}, .angular_velocity = {0.1, 0.2, -0.1}};
         const sim::Run run = sim::run(ship, start, always(command), 0.02, 60);
         CHECK(run.translation.settled_at < 25);
-        CHECK(length(run.samples.back().state.angular_velocity) < 2e-3);
+        // A pair of jets changes the turn rate of the smaller one by 5.7e-3 rad/s per tick, so it
+        // may end up half of that off about each axis: sqrt(3) / 2 of it in all.
+        CHECK(length(run.samples.back().state.angular_velocity) < (lopsided ? 2e-3 : 5e-3));
         CHECK(late_use(run) < 1e-3);
     }
 }
@@ -112,6 +115,27 @@ TEST_CASE("on/off flight: doing nothing costs nothing") {
     // Slower than one pulse could correct, and well inside the tolerances.
     const BodyState start{.velocity = {1e-3, 0, 0}, .angular_velocity = {0, 1e-4, 0}};
     CHECK(sim::run(ship, start, always(command), 0.02, 20).impulse == 0);
+}
+
+TEST_CASE("on/off flight: a tug that has arrived hardly uses its jets") {
+    Ship ship = make_tug();
+    const double jet = GENERATE(440.0, 2000.0);
+    for (std::size_t i = 1; i < ship.thrusters.size(); ++i) ship.thrusters[i].max_thrust = jet;
+    ship = on_off(ship, 1);
+    const bool automatic = GENERATE(false, true);
+    INFO("jets of " << jet << " N, automatic " << automatic);
+    const Attitude turned =
+        Attitude::orientation({.orientation = Quat::from_axis_angle(normalized(Vec3{3, 3, 1}), 2)});
+    const Command command{
+        .attitude = automatic ? Attitude::automatic({.preferred = turned})
+                              : Attitude::point({.body_axis = {1, 0, 0}, .toward = {0, 1, 1}}),
+        .translation = Translation::go_to({.target = {.position = {3, 7, -5}}})};
+    const double dt = 1.0 / 60;
+    const sim::Run run = sim::run(ship, {}, always(command), dt, 140);
+    CHECK(run.translation.settled_at < 50);
+    double trip = 0, rest = 0;
+    for (const sim::Sample& s : run.samples) (s.time < 50 ? trip : rest) += s.total_thrust;
+    CHECK(rest < 0.03 * trip);  // over a minute and a half
 }
 
 TEST_CASE("on/off flight: a steady push is made of pulses") {

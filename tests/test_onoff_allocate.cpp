@@ -57,6 +57,28 @@ TEST_CASE("on/off: full thrust or nothing, and on average what was asked for") {
     }
 }
 
+TEST_CASE("on/off: next to throttled thrusters the average is right as well") {
+    int off_target = 0;
+    for (int i = 0; i < 300; ++i) {
+        INFO("ship " << i);
+        Random random(52'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random);
+        for (Thruster& t : ship.thrusters) {
+            if (random.below(5) < 3) t.throttling = Throttling::OnOff;
+        }
+        ship.settings.priority = static_cast<Priority>(random.below(3));
+        const Wrench wanted = attainable_wrench(random, ship, random.power_of_ten(-1.5, 0));
+        Bench bench{.ship = ship};
+        Wrench sum{};
+        const int ticks = 300;
+        for (int tick = 0; tick < ticks; ++tick) sum = sum + bench.ask(wanted).achieved;
+        const double off = relative_distance(ship, wanted, sum * (1.0 / ticks));
+        if (off > 0.5 / ticks) ++off_target;
+        CHECK(off < 2.0 / ticks);
+    }
+    CHECK(off_target <= 6);
+}
+
 TEST_CASE("on/off: rare pulses for a weak request") {
     const Ship ship = small_box();
     Bench bench{.ship = ship};

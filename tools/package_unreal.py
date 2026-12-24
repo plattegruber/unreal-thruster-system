@@ -4,7 +4,7 @@
     python3 tools/package_unreal.py <YourProject>/Plugins
 
 writes <YourProject>/Plugins/Jetselect, with the core library copied into the JetselectCore
-module. Run it again to update. The core is never copied by hand and never edited there.
+module. Run it again to update. Needs Python 3.8 or newer. The core is never copied by hand and never edited there.
 """
 
 import argparse
@@ -33,13 +33,27 @@ def core_files():
     return headers, sources, internal
 
 
+def write(path: Path, text: str):
+    # Path.write_text only learned about newline in Python 3.10.
+    with open(path, "w", encoding="utf-8", newline="\n") as file:
+        file.write(text)
+
+
 def package(plugins: Path) -> Path:
+    headers, sources, internal = core_files()
+    config = (REPO / "core/include/jetselect/config.h").read_text(encoding="utf-8")
+    if config.count(CONFIG_LINE) != 1:
+        sys.exit("core/include/jetselect/config.h no longer has a single #pragma once line")
+
     target = plugins / "Jetselect"
     if target.exists():
         if not (target / MARKER).exists():
             sys.exit(f"{target} exists but was not made by this script. Move it away first.")
         # Keep Binaries and Intermediate, so that rebuilding is quick.
         shutil.rmtree(target / "Source", ignore_errors=True)
+    # First, so that running it again repairs whatever an interrupted run leaves behind.
+    target.mkdir(parents=True, exist_ok=True)
+    write(target / MARKER, "Made by tools/package_unreal.py, which may overwrite it.\n")
     shutil.copytree(
         REPO / "unreal/Jetselect",
         target,
@@ -52,21 +66,15 @@ def package(plugins: Path) -> Path:
     private = core / "Private/Core"
     public.mkdir(parents=True)
     private.mkdir(parents=True)
-    headers, sources, internal = core_files()
     for header in headers:
         shutil.copy(header, public)
     for file in sources + internal:
         shutil.copy(file, private)
 
-    config = public / "config.h"
-    text = config.read_text(encoding="utf-8")
-    if text.count(CONFIG_LINE) != 1:
-        sys.exit("core/include/jetselect/config.h no longer has a single #pragma once line")
-    config.write_text(text.replace(CONFIG_LINE, CONFIG_ADDITION), encoding="utf-8", newline="\n")
+    write(public / "config.h", config.replace(CONFIG_LINE, CONFIG_ADDITION))
 
     if (REPO / "LICENSE").exists():
         shutil.copy(REPO / "LICENSE", target)
-    (target / MARKER).write_text("Made by tools/package_unreal.py, which may overwrite it.\n")
     return target
 
 

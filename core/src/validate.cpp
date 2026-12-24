@@ -63,7 +63,7 @@ void validate_gimbal(const Thruster& t, std::size_t i, Validation& result) {
 
     const bool finite = is_finite(g.min_angle) && is_finite(g.max_angle);
     if (g.kind == GimbalKind::Cone) {
-        if (!finite || g.max_angle <= 0 || g.max_angle > pi / 2 + unit_tolerance) {
+        if (!finite || g.max_angle < 0 || g.max_angle > pi / 2 + unit_tolerance) {
             add(result, Problem::GimbalRangeInvalid, i);
         }
         return;
@@ -71,23 +71,26 @@ void validate_gimbal(const Thruster& t, std::size_t i, Validation& result) {
     if (!is_unit(g.axis) || length(cross(g.axis, t.direction)) <= unit_tolerance) {
         add(result, Problem::GimbalAxisInvalid, i);
     }
-    if (!finite || g.min_angle > 0 || g.max_angle < 0 || g.min_angle >= g.max_angle ||
+    if (!finite || g.min_angle > 0 || g.max_angle < 0 ||
         g.max_angle - g.min_angle > pi + unit_tolerance) {
         add(result, Problem::GimbalRangeInvalid, i);
     }
 }
 
 void validate_thruster(const Thruster& t, std::size_t i, Validation& result) {
+    const bool throttles = t.throttling != Throttling::OnOff;
     if (!is_finite(t.position)) add(result, Problem::NotFinite, i);
     if (!is_unit(t.direction)) add(result, Problem::DirectionNotUnit, i);
     if (!is_finite(t.max_thrust)) {
         add(result, Problem::MaxThrustNotSet, i);
     } else if (t.max_thrust < 0) {
         add(result, Problem::MaxThrustNegative, i);
-    } else if (!is_finite(t.min_thrust) || t.min_thrust < 0 || t.min_thrust > t.max_thrust) {
+    } else if (throttles && !(t.min_thrust >= 0 && t.min_thrust <= t.max_thrust)) {
         add(result, Problem::MinThrustOutOfRange, i);
     }
-    if (!is_positive_limit(t.max_throttle_rate)) add(result, Problem::ThrottleRateNotPositive, i);
+    if (throttles && !is_positive_limit(t.max_throttle_rate)) {
+        add(result, Problem::ThrottleRateNotPositive, i);
+    }
     if (!is_finite(t.exhaust_velocity)) {
         add(result, Problem::NotFinite, i);
     } else if (t.exhaust_velocity < 0) {

@@ -27,8 +27,9 @@ Target port() {
     return target;
 }
 
-Command make(const FlightOrder& order, const Targets& targets = {}, const Frame& frame = {}) {
-    return make_command(order, ship_state, targets, frame);
+Command make(const FlightOrder& order, const Targets& targets = {}, const Frame& frame = {},
+             Vec3 velocity_if_lost = {}) {
+    return make_command(order, ship_state, targets, frame, velocity_if_lost);
 }
 
 }  // namespace
@@ -240,4 +241,46 @@ TEST_CASE("A sampled body is carried forward, or back, to the moment of the step
     CHECK(close(later.position, {1, 5, 0}));
     CHECK(close(rotate(later.orientation, {1, 0, 0}), {0, 1, 0}));
     CHECK(close(carried_forward(body, -0.1).position, {1, -1, 0}));
+}
+
+TEST_CASE("Without its target the ship keeps the velocity it had, whatever the frame") {
+    const Frame frame{.position = {5, 0, 0}, .velocity = {100, 0, 0}};
+    FlightOrder order;
+    order.control_point = Vec3{4, 0, 0};
+    order.external_acceleration = {0, 0, -2};
+    for (const TranslationOrder each : {TranslationOrder::GoToTarget, TranslationOrder::MatchTarget}) {
+        order.translation = each;
+        const Translation goal = make(order, {}, frame, {130, 5, 0}).translation;
+        CHECK(goal.mode == TranslationMode::Match);
+        CHECK(close(goal.target.velocity, {30, 5, 0}));
+        CHECK(close(goal.target.acceleration, {0, 0, 2}));
+        CHECK(!goal.control_point);
+    }
+}
+
+TEST_CASE("Places are measured from the reference actor and velocities from its centre of mass") {
+    // Turned a quarter, so the centre of mass is 50 m along y from the actor.
+    Target station;
+    station.body.position = {1000, 0, 0};
+    station.body.orientation = Quat::from_axis_angle({0, 0, 1}, pi / 2);
+    station.center_of_mass = {50, 0, 0};
+    station.body.velocity = {7, 0, 0};
+    Frame frame = frame_of(station);
+    CHECK(close(frame.position, {1000, 0, 0}));
+    CHECK(close(frame.velocity, {7, 0, 0}));
+    CHECK(close(frame.place_velocity, {}));
+
+    // Spinning, the actor swings about the centre of mass, and the places swing with it.
+    station.body.angular_velocity = {0, 0, 0.1};
+    frame = frame_of(station);
+    CHECK(close(frame.velocity, {2, 0, 0}));
+    CHECK(close(frame.place_velocity, {5, 0, 0}));
+    CHECK(close(frame.place_acceleration, {0, 0.5, 0}));
+
+    FlightOrder order;
+    order.translation = TranslationOrder::GoToPlace;
+    order.place = {.position = {0, 20, 0}, .in_frame = true};
+    const TargetPoint goal = make(order, {}, frame).translation.target;
+    CHECK(close(goal.position, {0, 20, 0}));
+    CHECK(close(goal.velocity, {5, 0, 0}));
 }

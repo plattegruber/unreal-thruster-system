@@ -30,7 +30,7 @@ struct Memory {
     std::uint32_t thruster_count = 0;                     // warm start is dropped if this changes
     std::array<double, max_thrusters> thrust{};           // N, last output
     std::array<Vec3, max_thrusters> gimbal{};             // rad, current deflection
-    std::array<double, max_thrusters> pulse_remainder{};  // N·s owed by on/off thrusters
+    std::array<double, max_thrusters> pulse_remainder{};  // N·s owed, mostly by on/off thrusters
     std::array<std::int8_t, max_thrusters> bound{};       // solver working set: -1, 0, +1
     Vec3 turn_axis{};                                       // steadies turns close to 180 degrees
     bool turning_to_burn = false;

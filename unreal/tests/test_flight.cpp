@@ -213,3 +213,38 @@ TEST_CASE("A moving reference frame does not change how the ship flies") {
         end.state.position + rotate(end.state.orientation, end.mass.center_of_mass);
     CHECK(close(center, {80 * 60.0, 20, 0}, 1.5));
 }
+
+TEST_CASE("A ship whose target is destroyed neither brakes nor drifts") {
+    const double dt = 1.0 / 60;
+    const Ship ship = make_ship();
+    FlightOrder order;
+    order.attitude = AttitudeOrder::MatchTarget;
+    order.translation = TranslationOrder::GoToTarget;
+    Target station;
+    station.body.position = {500 * 60.0, 200, 0};
+    station.body.velocity = {500, 0, 0};
+
+    fake::Body body = make_body();
+    body.velocity = {50000, 0, 0};
+    FlightMemory flight;
+    Vec3 when_lost;
+    for (int i = 0; i < 60 * 60; ++i) {
+        Targets targets;
+        if (i < 5 * 60) targets = {.attitude = station, .translation = station};
+        if (i == 5 * 60) when_lost = metres(body.velocity);
+        const BodyReading self = read_body(body);
+        const Wrench net = fly(flight, ship, self, order, targets, {}, dt);
+        push_body<fake::DVector>(body, self.state.orientation, net);
+        // Something keeps nudging it.
+        if (i >= 5 * 60) body.AddForce(fake::DVector(Vec3{0, 0, 100 * 50}));
+        body.advance(dt);
+        station.body = carried_forward(station.body, dt);
+    }
+    CHECK(length(when_lost) > 499);
+    CHECK(close(metres(body.velocity), when_lost, 0.1));
+
+    // An order with a new target starts afresh.
+    order.translation = TranslationOrder::Velocity;
+    fly(flight, ship, read_body(body), order, {}, {}, dt);
+    CHECK(!flight.velocity_when_lost);
+}

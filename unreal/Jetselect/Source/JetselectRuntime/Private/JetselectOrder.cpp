@@ -5,12 +5,16 @@ namespace {
 
 using namespace jetselect;
 
-Vec3 resolve(const Place& place, const Frame& frame) {
-    return place.in_frame ? place.position : place.position - frame.position;
-}
-// A place that is fixed in the world drifts backwards through a moving frame.
-Vec3 drift(const Place& place, const Frame& frame) {
-    return place.in_frame ? Vec3{} : -frame.velocity;
+TargetPoint resolve(const Place& place, const Frame& frame) {
+    if (place.in_frame) {
+        return {.position = place.position,
+                .velocity = frame.place_velocity,
+                .acceleration = frame.place_acceleration};
+    }
+    // A place that is fixed in the world drifts backwards through a moving frame.
+    return {.position = place.position - frame.position,
+            .velocity = -frame.velocity,
+            .acceleration = {}};
 }
 
 Attitude aim_at(const FlightOrder& order, const BodyState& self, Vec3 place) {
@@ -33,7 +37,7 @@ Attitude make_attitude(const FlightOrder& order, const BodyState& self,
                                     .max_rate = order.max_turn_rate,
                                     .tolerance = order.angle_tolerance});
         case AttitudeOrder::PointAtPlace:
-            return aim_at(order, self, resolve(order.aim_place, frame));
+            return aim_at(order, self, resolve(order.aim_place, frame).position);
         case AttitudeOrder::PointAtTarget: {
             if (!target) return Attitude::hold();
             const TargetPoint point =
@@ -59,13 +63,14 @@ Attitude make_attitude(const FlightOrder& order, const BodyState& self,
     return Attitude::hold();
 }
 
-Translation keep_velocity(const FlightOrder& order, Vec3 velocity) {
+Translation keep_velocity(const FlightOrder& order, Vec3 velocity,
+                          std::optional<Vec3> control_point) {
     // A match goal rather than a velocity goal because it can carry an acceleration, which is
     // how gravity gets compensated.
     return Translation::match({.target = {.position = {},
                                           .velocity = velocity,
                                           .acceleration = -order.external_acceleration},
-                               .control_point = order.control_point,
+                               .control_point = control_point,
                                .velocity_tolerance = order.velocity_tolerance});
 }
 
@@ -79,20 +84,21 @@ Translation travel(const FlightOrder& order, TargetPoint point) {
 }
 
 Translation make_translation(const FlightOrder& order, const BodyState& self,
-                             const std::optional<Target>& target, const Frame& frame) {
+                             const std::optional<Target>& target, const Frame& frame,
+                             Vec3 velocity_if_lost) {
     switch (order.translation) {
         case TranslationOrder::Free: return Translation::free();
-        case TranslationOrder::Velocity: return keep_velocity(order, order.velocity);
+        case TranslationOrder::Velocity:
+            return keep_velocity(order, order.velocity, order.control_point);
         case TranslationOrder::BodyVelocity:
-            return keep_velocity(order, rotate(self.orientation, order.body_velocity));
+            return keep_velocity(order, rotate(self.orientation, order.body_velocity),
+                                 order.control_point);
         case TranslationOrder::BodyForce: return Translation::force({order.body_force});
         case TranslationOrder::GoToPlace:
-            return travel(order, {.position = resolve(order.place, frame),
-                                  .velocity = drift(order.place, frame),
-                                  .acceleration = {}});
+            return travel(order, resolve(order.place, frame));
         case TranslationOrder::GoToTarget:
         case TranslationOrder::MatchTarget: {
-            if (!target) return keep_velocity(order, {});
+            if (!target) return keep_velocity(order, velocity_if_lost - frame.velocity, std::nullopt);
             const Vec3 local = target->point + rotate(target->rotation, order.offset);
             TargetPoint point = guidance::point_on(target->body, local, target->center_of_mass);
             if (order.translation == TranslationOrder::GoToTarget) return travel(order, point);
@@ -112,6 +118,24 @@ bool can_be_automatic(AttitudeMode mode) {
 
 }  // namespace
 
+Frame frame_of(const Target& reference) {
+    const Vec3 center = reference.center_of_mass;
+    const TargetPoint origin = guidance::point_on(reference.body, reference.point, center);
+    const Vec3 velocity = guidance::point_on(reference.body, center, center).velocity;
+    return {.position = origin.position,
+            .velocity = velocity,
+            .place_velocity = origin.velocity - velocity,
+            .place_acceleration = origin.acceleration};
+}
+
+bool follows_target(AttitudeOrder order) {
+    return order == AttitudeOrder::PointAtTarget || order == AttitudeOrder::MatchTarget;
+}
+
+bool follows_target(TranslationOrder order) {
+    return order == TranslationOrder::GoToTarget || order == TranslationOrder::MatchTarget;
+}
+
 BodyState relative_to(const Frame& frame, const BodyState& world) {
     BodyState state = world;
     state.position = world.position - frame.position;
@@ -128,7 +152,7 @@ BodyState carried_forward(const BodyState& sampled, double age) {
 }
 
 Command make_command(const FlightOrder& order, const BodyState& self, const Targets& targets,
-                     const Frame& frame) {
+                     const Frame& frame, Vec3 velocity_if_lost) {
     const BodyState own = relative_to(frame, self);
     Targets seen = targets;
     if (seen.attitude) seen.attitude->body = relative_to(frame, seen.attitude->body);
@@ -136,7 +160,8 @@ Command make_command(const FlightOrder& order, const BodyState& self, const Targ
 
     Command command;
     command.attitude = make_attitude(order, own, seen.attitude, frame);
-    command.translation = make_translation(order, own, seen.translation, frame);
+    command.translation =
+        make_translation(order, own, seen.translation, frame, velocity_if_lost);
     if (order.turn_to_burn && can_be_automatic(command.attitude.mode)) {
         command.attitude = Attitude::automatic({command.attitude});
     }

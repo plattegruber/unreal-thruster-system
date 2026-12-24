@@ -144,6 +144,31 @@ TEST_CASE("automatic: max_speed also holds on the main engine") {
     CHECK(run.translation.overshoot < 0.1);
 }
 
+TEST_CASE("automatic: max_rate holds for every turn") {
+    const auto preferred = [](double max_rate) {
+        return GENERATE(0, 1) == 0
+                   ? Attitude::point({.body_axis = nose, .toward = nose, .max_rate = max_rate})
+                   : Attitude::orientation({.orientation = {}, .max_rate = max_rate});
+    };
+    const Run run = sim::run(make_tug(), {}, always(go({0, 2000, 0}, preferred(5_deg))), tick, 150);
+    CHECK(run.peak_angular_speed < 5.001_deg);
+    CHECK(run.translation.settled_at < 90);
+    CHECK(run.translation.overshoot < 0.1);
+}
+
+TEST_CASE("automatic: a new velocity with an engine that cannot run gently") {
+    Ship ship = make_tug();
+    ship.thrusters[0].min_thrust = GENERATE(0.05, 0.2) * ship.thrusters[0].max_thrust;
+    const Run run = sim::run(
+        ship, {},
+        always({.attitude = Attitude::automatic(),
+                .translation = Translation::velocity({.velocity = {3, 3.5, 10}})}),
+        tick, 60);
+    CHECK(run.translation.settled_at < 10);
+    CHECK(run.last.report.translation.arrived);
+    CHECK(late_speed(run) < 1e-6);
+}
+
 TEST_CASE("automatic: chases a target that keeps speeding up") {
     const Ship ship = GENERATE(0, 1) == 0 ? make_tug() : rocket();
     const Vec3 push = Vec3{1, 1, 0} * GENERATE(1.5, 5.0);

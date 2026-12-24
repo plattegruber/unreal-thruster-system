@@ -157,7 +157,7 @@ struct JETSELECTRUNTIME_API FJetselectCommand
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Translation")
 	double MaxSpeed = 0;
 
-	/** Aim and Location are offsets from the reference frame actor, and travel with it. */
+	/** Aim and Location are offsets from the reference frame actor along world axes, and travel with it. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Translation")
 	bool bPlacesMoveWithFrame = false;
 

@@ -20,6 +20,10 @@ namespace jetselect
 	struct Ship;
 	struct StepResult;
 }
+namespace jetselect_unreal
+{
+	struct FlightOrder;
+}
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FJetselectArrivedSignature);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FJetselectSaturationSignature, bool, bSaturated);
@@ -73,7 +77,8 @@ public:
 	bool bTurnToBurn = false;
 
 	/** Velocities are measured relative to this actor, for example a station that the whole scene
-	 *  moves along with. Empty means the world. It is treated as coasting, and its spin is ignored. */
+	 *  moves along with. Empty means the world, also once the actor is destroyed. It is treated as
+	 *  coasting, and its axes stay those of the world even if it spins. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jetselect")
 	TObjectPtr<AActor> ReferenceFrame = nullptr;
 
@@ -220,7 +225,8 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Jetselect|Telemetry")
 	FJetselectReport GetReport() const { return Report; }
 
-	/** What the ship can do along each axis. Worked out again only if something changed. */
+	/** What the ship can do along each axis. Worked out again only if the thrusters, the mass or the
+	 *  settings changed, or if the ship moves and has thrusters with Follow Motion. */
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Telemetry")
 	FJetselectLayoutReport GetLayoutReport();
 
@@ -245,8 +251,9 @@ public:
 	/** The raw result of the last physics step, in SI units and the ship's own frame. */
 	const jetselect::StepResult& GetLastStep() const;
 
-	/** Describe the ship as it is now, without playing. Used by the editor. Returns the body it is
-	 *  attached to, or null, in which case the mass is missing. */
+	/** Describe the ship as it is now, playing or not. Lists the thrusters that are on its body, as
+	 *  many as the solver takes, in the same order as in the ship. Returns the body, or null, in
+	 *  which case the mass is missing and all thrusters count. */
 	FBodyInstance* DescribeShip(jetselect::Ship& OutShip, TArray<UJetselectThrusterComponent*>& OutThrusters) const;
 
 	static FJetselectLayoutReport MakeLayoutReport(const jetselect::Ship& Ship, const TArray<UJetselectThrusterComponent*>& Thrusters);
@@ -275,6 +282,8 @@ private:
 	FBodyInstance* FindBody() const;
 	void FindThrusters(TArray<UJetselectThrusterComponent*>& OutThrusters) const;
 	void UpdateThrusters(FBodyInstance* Body);
+	jetselect_unreal::FlightOrder MakeOrder(const FBodyInstance& Body, bool bHasFrame) const;
+	void CheckOrder(const FBodyInstance& Body, TArray<FString>& Problems) const;
 	void BeforePhysics(FPhysScene_Chaos* Scene, float DeltaTime);
 	void ReadOutputs();
 	void ClearOutputs();

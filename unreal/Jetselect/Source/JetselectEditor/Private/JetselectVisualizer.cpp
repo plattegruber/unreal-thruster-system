@@ -65,6 +65,29 @@ namespace
 	}
 }
 
+bool FJetselectVisualizer::ShouldShowForSelectedSubcomponents(const UActorComponent* Component)
+{
+	// The editor asks this for every component of a selected actor, and of its child actors. One
+	// drawing covers the whole ship, so one component does it for all of them, unless a thruster
+	// is selected and draws it anyway.
+	const AActor* Actor = Component ? Component->GetOwner() : nullptr;
+	if (Actor == nullptr || !Actor->IsSelectedInEditor())
+	{
+		return false;
+	}
+	const UActorComponent* Chosen = Actor->FindComponentByClass<UJetselectFlightComputerComponent>();
+	TInlineComponentArray<const UJetselectThrusterComponent*> Thrusters(Actor);
+	for (const UJetselectThrusterComponent* Thruster : Thrusters)
+	{
+		if (Thruster->IsSelectedInEditor())
+		{
+			return false;
+		}
+		Chosen = Chosen ? Chosen : Thruster;
+	}
+	return Component == Chosen;
+}
+
 void FJetselectVisualizer::DrawVisualization(const UActorComponent* Component, const FSceneView* View, FPrimitiveDrawInterface* PDI)
 {
 	const UJetselectFlightComputerComponent* Computer = FindComputer(Component);
@@ -94,6 +117,11 @@ void FJetselectVisualizer::DrawVisualization(const UActorComponent* Component, c
 		// Square root, or attitude jets would vanish next to a main engine.
 		const double Share = Strongest > 0 ? FMath::Sqrt(FMath::Clamp(Thruster->MaxThrust / Strongest, 0.0, 1.0)) : 0.5;
 		DrawThruster(*Thruster, Longest * FMath::Max(Share, 0.2), PDI);
+	}
+	UJetselectThrusterComponent* Selected = const_cast<UJetselectThrusterComponent*>(Cast<UJetselectThrusterComponent>(Component));
+	if (Selected && !Thrusters.Contains(Selected))
+	{
+		DrawThruster(*Selected, Longest * 0.2, PDI); // not on the ship's body
 	}
 
 	if (Body)

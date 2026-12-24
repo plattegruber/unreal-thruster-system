@@ -129,6 +129,7 @@ Tested, on thousands of random ships where that makes sense, with GCC, Clang, Ap
 - Gimbals stay within their range and rate, and forces always use the deflection of this tick.
 - If the request is attainable, `achieved` equals `requested` to within a millionth. With
   on/off thrusters that goes for the average, and movable ones may first have to swing round.
+  `min_thrust` and movable thrusters are the exceptions, see their sections below.
 - If it is not, `Settings::priority` decides what gives way and the report says by how much.
   A part that no thruster can produce is left out; the rest is still delivered.
 - The library never allocates memory.
@@ -172,10 +173,18 @@ There is little to tune, and the defaults are meant to be left alone at first.
   when it is done. The small thrusters steer meanwhile.
 - **`arrived`** stays on for a ship that has settled. With automatic, the ship does not turn for
   leftovers inside the tolerance, so choose tolerances you can live with.
+- **`max_rate`** holds for every turn, also those that `Attitude::automatic` decides on.
 - **An engine with `min_thrust`** cannot stop more finely than one tick at its lowest thrust. Give
-  `go_to` tolerances wider than that or it will keep correcting.
+  `go_to` tolerances wider than that or it will keep correcting. The controller does not count on
+  such an engine to brake gently, so it brakes in short, strong burns. Once the ship is there,
+  jets with `min_thrust` are left alone as on/off ones are, see below.
 - **Very lopsided ships**, with hundreds of times less thrust or torque one way than another, may
   fly past the target and need a second approach, most of all when they start out spinning.
+- **Turning round to brake** needs jets that match the engine. Of 60 random trips on ships whose
+  only way to push fore and aft was the main engine, 2 flew past the target: by 42 m on a trip of
+  717 m, and by 44 m on one of 1248 m. Their engines gave about 70 and 250 times the acceleration
+  of the jets. Both came back and settled. A few jets that push fore and aft, or a lower
+  `max_speed`, make it easier.
 - **Ships that push themselves along when they turn**, such as one with nothing but a gimbaled
   main engine, turn as far as they can: a single engine cannot roll the ship about its own line
   of thrust, which is reported as `Underactuated`. They drift off while turning, so for them
@@ -188,10 +197,11 @@ There is little to tune, and the defaults are meant to be left alone at first.
   second. If the ship cannot have that velocity without backing up a long way first, it goes
   through at another one. In 1440 passes with random ships and velocities, 15 missed the point at
   first, nearly all with a main engine that has to be turned; those went back to it and finished
-  the route. `arrived` means that it is through; then it carries on at the velocity asked for until it gets another goal. A ship that has to turn a main
-  engine often needs longer to pass at a given velocity than to stop there, because it has to turn
-  round either way.
-- **`time_to_go`** is an estimate, and `infinity` if the ship cannot get there.
+  the route. `arrived` means that it is through; then it carries on at the velocity asked for until
+  it gets another goal. A ship that has to turn a main engine often needs longer to pass at a given
+  velocity than to stop there, because it has to turn round either way.
+- **`time_to_go`** is an estimate, and `infinity` if the ship cannot get there. It allows for
+  sideways motion, except while `Attitude::automatic` flies on the main engine.
 - **If a ship cannot do all of it**, it does the part that it can and reports `Underactuated`.
 
 ## Movable thrusters
@@ -206,6 +216,9 @@ There is little to tune, and the defaults are meant to be left alone at first.
 - A slow nozzle makes the whole ship cautious: it slows down early enough for the nozzles to come
   round before they have to brake. Give it a rate that swings it round in a fraction
   of the time the ship takes to turn.
+- Aiming nozzles is a search that can end in a second-best answer. With thrusters scattered at
+  random, about 1 attainable request in 500 is left a little or a lot short for good
+  (57 of 27,091, and 29 of 78,955 for flat layouts). The report shows it in the fractions.
 - With `Objective::MinimumFuel` the directions are still those of least effort; only the thrusts
   at those directions are the cheapest.
 
@@ -214,15 +227,19 @@ There is little to tune, and the defaults are meant to be left alone at first.
 - They pulse, one tick at a time, so that the average is what a throttled thruster would give.
   `throttle`, `force` and `achieved` are what happens this tick; `status` and the fractions
   are about the average. Thrusters that can be throttled do the work alone if they can, and
-  otherwise take out the torque of the pulses.
+  otherwise take out the torque of the pulses. What those could not take out they make up for later.
 - What a pulse still owes is kept in `Memory`, never more than one pulse for long, and is dropped
-  when the thruster is no longer needed. `min_thrust` and `max_throttle_rate` do not apply.
+  when the thruster is no longer needed. `min_thrust` and `max_throttle_rate` do not apply, and
+  are not checked.
 - **One tick at full thrust is the finest step there is.** The ship is left alone while its
   speed is wrong by less than about half of that. It therefore drifts slowly within the
   tolerance and gives a short push now and then instead of buzzing. It can drift out for a
-  moment, and `arrived` with it.
+  moment, and `arrived` with it. The 12 t tug of the examples, with a trip behind it that cost 5
+  to 8 m/s, used about 0.01 m/s in the next five minutes with jets of 440 N, and up to 0.3 with 2000 N.
 - **Choose tolerances to match.** For `go_to`, a velocity tolerance of three pulses
-  (`max_thrust * dt / mass` each) works. For turns, the change of turn rate by one pulse
+  (`max_thrust * dt / mass` each) works. If `control_point` is away from the centre of mass, turning
+  moves it too: add the distance between them times the change of turn rate by one pulse, or
+  `arrived` keeps dropping out. For turns, the change of turn rate by one pulse
   should be less than half of `sqrt(weakest angular acceleration * tolerance)`. With coarser
   jets ships may take long to settle or not settle at all. Shorter ticks help.
 - A big on/off main engine is usually too coarse to stop with. A 10 t ship with a 300 kN one,
@@ -235,7 +252,9 @@ There is little to tune, and the defaults are meant to be left alone at first.
   balance it stays off under `TorqueFirst`. Use `Balanced`, or fix the layout.
 - `min_thrust` turns allocation into a puzzle with no quick exact answer. The library finds
   a good choice of thrusters, not always the best, and sticks to it until another is clearly
-  better.
+  better. `priority` counts here too: with `ForceFirst` one of two engines may light although that
+  turns the ship, and with `TorqueFirst` it does not. A push of much less than the minimum
+  is rounded to nothing.
 - `analyze` and `authority` ignore `min_thrust` and `max_throttle_rate`, take movable thrusters
   at their nominal direction and on/off ones as if they could be throttled.
 
@@ -255,29 +274,49 @@ Microseconds for one call of `step`, on one core of a shared cloud machine (Xeon
 
 | Thrusters | | Median | 99 % below | Worst |
 |---|---|---|---|---|
-| 25 | `go_to` and a turn | 51 | 94 | 171 |
-| 25 | with `Attitude::automatic` | 183 | 344 | 406 |
-| 25 | the same with a gimbaled engine | 430 | 867 | 1444 |
-| 25 | the same with on/off jets | 267 | 450 | 607 |
-| 49 | `go_to` and a turn | 114 | 215 | 1277 |
-| 49 | with `Attitude::automatic` | 421 | 850 | 1215 |
-| 49 | the same with a gimbaled engine | 867 | 1607 | 2293 |
-| 49 | the same with on/off jets | 614 | 987 | 1184 |
-| 121 | `go_to` and a turn | 766 | 1372 | 2276 |
-| 121 | with `Attitude::automatic` | 2020 | 5630 | 6735 |
-| 121 | the same with a gimbaled engine | 3531 | 7271 | 10482 |
-| 121 | the same with on/off jets | 1834 | 4493 | 5273 |
+| 25 | `go_to` and a turn | 90 | 203 | 346 |
+| 25 | with `Attitude::automatic` | 276 | 733 | 829 |
+| 25 | the same with a gimbaled engine | 505 | 1149 | 1978 |
+| 25 | the same with on/off jets | 369 | 858 | 2458 |
+| 25 | the same with jets that have a `min_thrust` of 30 % | 518 | 1275 | 1883 |
+| 49 | `go_to` and a turn | 141 | 304 | 1503 |
+| 49 | with `Attitude::automatic` | 714 | 1524 | 2754 |
+| 49 | the same with a gimbaled engine | 1260 | 2462 | 3836 |
+| 49 | the same with on/off jets | 1144 | 2010 | 2230 |
+| 49 | the same with jets that have a `min_thrust` of 30 % | 1686 | 4108 | 6740 |
+| 121 | `go_to` and a turn | 520 | 1377 | 4284 |
+| 121 | with `Attitude::automatic` | 1789 | 4697 | 5465 |
+| 121 | the same with a gimbaled engine | 3996 | 6788 | 10645 |
+| 121 | the same with on/off jets | 2273 | 3843 | 5747 |
+| 121 | the same with jets that have a `min_thrust` of 30 % | 3750 | 13285 | 19001 |
 
 The other calls, median for random ships: symmetric ones first, then ones with thrusters
 scattered all over.
 
 | Thrusters | `allocate` | `allocate`, asking too much | `analyze` |
 |---|---|---|---|
-| 8 | 17, 25 | 26, 32 | 97, 101 |
-| 16 | 17, 4 | 37, 48 | 257, 510 |
-| 32 | 6, 6 | 84, 91 | 1023, 2467 |
-| 64 | 11, 10 | 181, 177 | 5220, 12319 |
-| 128 | 18, 19 | 340, 378 | 22341, 71826 |
+| 8 | 13, 26 | 16, 26 | 87, 102 |
+| 16 | 18, 5 | 32, 50 | 306, 666 |
+| 32 | 8, 7 | 97, 105 | 1458, 2953 |
+| 64 | 12, 13 | 204, 238 | 5057, 15936 |
+| 128 | 23, 24 | 494, 578 | 29868, 96386 |
+
+**Special thrusters cost far more.** With `min_thrust`, `allocate` has to try out which thrusters
+to fire, and movable nozzles have to be aimed. The same ships again, with a `min_thrust` of
+30 % on every thruster, and with a mixture: a third movable, half with `min_thrust`, a fifth on/off.
+Each cell is the median and then the time that 99 % stay below.
+
+| Thrusters | All `min_thrust`, symmetric | All `min_thrust`, scattered | Mixture, symmetric | Mixture, scattered |
+|---|---|---|---|---|
+| 8 | 86, 263 | 207, 725 | 518, 1501 | 562, 1766 |
+| 16 | 234, 882 | 309, 1145 | 300, 1741 | 150, 2195 |
+| 32 | 385, 1653 | 315, 1658 | 209, 2477 | 159, 2636 |
+| 64 | 402, 3573 | 271, 3275 | 262, 952 | 272, 410 |
+| 128 | 536, 6314 | 155, 6667 | 481, 745 | 489, 771 |
+
+A single tick can take much longer. In 8,376 calls for random ships of all kinds, with requests
+that jump about, the worst took 8 ms up to 32 thrusters, 21 ms up to 64 and 38 ms at 128. Give
+`min_thrust` only to the engines that really have one.
 
 `Attitude::automatic` asks many questions about what the ship can do, every tick. If a scene has
 several ships with more than a hundred thrusters each, group small neighbouring jets into one, or

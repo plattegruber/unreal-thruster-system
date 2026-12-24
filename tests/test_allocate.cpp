@@ -4,6 +4,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <limits>
+#include <vector>
 
 #include "jetselect/jetselect.h"
 
@@ -133,6 +134,45 @@ TEST_CASE("allocate: force first gives up torque") {
     check_vector(a.achieved.torque, {0, 0, 50});
     CHECK(a.force_fraction == 1);
     CHECK(a.torque_fraction == Approx(0.25));
+}
+
+// A hundred kilometres long and one across. Its roll jets have a millionth of the torque that the
+// others have for pitch and yaw.
+static Ship make_needle(Priority priority) {
+    constexpr double half = 5e4;
+    Ship ship = make_ship({{.position = {-half, 0, 0}, .direction = {1, 0, 0}, .max_thrust = 1e12},
+                           {.position = {half, 0, 0}, .direction = {-1, 0, 0}, .max_thrust = 1e11}},
+                          priority);
+    for (const double end : {half, -half}) {
+        for (const double sign : {1.0, -1.0}) {
+            ship.thrusters.push_back(
+                {.position = {end, 0, 0}, .direction = {0, sign, 0}, .max_thrust = 1e10});
+            ship.thrusters.push_back(
+                {.position = {end, 0, 0}, .direction = {0, 0, sign}, .max_thrust = 1e10});
+        }
+    }
+    for (const double side : {500.0, -500.0}) {
+        for (const double sign : {1.0, -1.0}) {
+            ship.thrusters.push_back(
+                {.position = {0, side, 0}, .direction = {0, 0, sign}, .max_thrust = 1e7});
+        }
+    }
+    return ship;
+}
+
+TEST_CASE("allocate: a weak axis gets all it can when the others are asked for too much") {
+    constexpr double most_roll = 1e10;  // N m, two jets 500 m from the axis
+    for (const Priority priority : {Priority::TorqueFirst, Priority::ForceFirst}) {
+        INFO("priority " << static_cast<int>(priority));
+        const Ship ship = make_needle(priority);
+        const auto roll = [&](Vec3 force, Vec3 torque) {
+            return allocate(ship, {.force = force, .torque = torque}, {}, dt).achieved.torque.x;
+        };
+        CHECK(roll({}, {1.01 * most_roll, 0, 0}) == Approx(most_roll).epsilon(1e-6));
+        CHECK(roll({2e12, 0, 0}, {0.5 * most_roll, 0, 0}) ==
+              Approx(0.5 * most_roll).epsilon(1e-6));
+        CHECK(roll({}, {0.5 * most_roll, 2e16, 0}) == Approx(0.5 * most_roll).epsilon(1e-6));
+    }
 }
 
 TEST_CASE("allocate: balanced scales both") {
@@ -338,6 +378,33 @@ TEST_CASE("allocate: fewer engines run when a gentle push would be below their m
     }
 }
 
+TEST_CASE("allocate: force first lights an engine even if it turns the ship") {
+    // Two engines side by side, at least 40% each, and jets too small to balance one of them.
+    // A quarter of their thrust takes one engine alone.
+    Ship ship = make_ship({}, Priority::ForceFirst);
+    for (const double y : {-2.0, 2.0}) {
+        ship.thrusters.push_back({.position = {0, y, -15}, .direction = {0, 0, 1},
+                                  .max_thrust = 500e3, .min_thrust = 200e3});
+    }
+    for (const double z : {-14.0, 14.0}) {
+        for (const double y : {-1.0, 1.0}) {
+            ship.thrusters.push_back(
+                {.position = {0, 0, z}, .direction = {0, y, 0}, .max_thrust = 1000});
+        }
+    }
+    const Wrench request{.force = {0, 0, 250e3}};
+    Memory memory;
+    for (int i = 0; i < 20; ++i) {
+        const Allocation a = allocate(ship, request, memory, dt);
+        CHECK(a.achieved.force.z == Approx(250e3));
+        memory = a.memory;
+    }
+
+    // Torque first keeps the ship straight instead.
+    ship.settings.priority = Priority::TorqueFirst;
+    check_vector(allocate(ship, request, {}, dt).achieved.torque, {}, 1e-3);
+}
+
 TEST_CASE("allocate: lighting up a slow engine jumps to its minimum") {
     Ship ship = make_ship({{.position = {}, .direction = {0, 0, 1}, .max_thrust = 100,
                             .min_thrust = 40, .max_throttle_rate = 1}});
@@ -380,6 +447,62 @@ TEST_CASE("allocate: garbage in memory is survivable") {
     const Allocation a = allocate(ship, {.force = {0, 60, 0}}, memory, dt);
     CHECK(a.status == Status::Ok);
     check_thrusts(a, {30, 30, 0, 0});
+}
+
+TEST_CASE("step: an invalid tick puts the thrusters out, and they start again from there") {
+    Ship ship = make_beam();
+    for (Thruster& t : ship.thrusters) t.max_throttle_rate = 1;
+    const Command push{.translation = Translation::force({.force = {0, 200, 0}})};
+    Memory memory;
+    for (int i = 0; i < 20; ++i) memory = step(ship, {}, push, memory, 0.1).memory;
+    CHECK(memory.thrust[0] == Approx(100));
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const auto carry_on = [&](const Memory& after) {
+        CHECK(after.thrust[0] == 0);
+        const StepResult r = step(ship, {}, push, after, 0.1);
+        CHECK(r.report.status == Status::Saturated);
+        CHECK(r.thrusters[0].throttle == Approx(0.1));
+    };
+    const StepResult off = step(ship, {.velocity = {nan, 0, 0}}, push, memory, 0.1);
+    CHECK(off.report.status == Status::InvalidInput);
+    CHECK(off.thrusters[0].thrust == 0);
+    carry_on(off.memory);
+    carry_on(allocate(ship, {.force = {nan, 0, 0}}, memory, 0.1).memory);
+}
+
+TEST_CASE("step: garbage in memory does not switch the ship off") {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    Memory memory;
+    const Command point{
+        .attitude = Attitude::point({.body_axis = {0, 0, 1}, .toward = {1, 0, 1}}),
+        .translation = Translation::go_to(
+            {.target = {.position = {0, 50, 0}, .velocity = {0, 1, 0}}, .pass_through = true})};
+    Ship ship = make_beam();
+    memory = step(ship, {}, point, memory, dt).memory;
+    const auto spoil = [&](Vec3 Memory::*field) {
+        Memory bad = memory;
+        (bad.*field).y = nan;
+        return bad;
+    };
+    std::vector<Memory> spoilt;
+    for (const auto field : {&Memory::turn_axis, &Memory::burn_direction, &Memory::aim,
+                             &Memory::aim_rate, &Memory::pass_point, &Memory::pass_velocity}) {
+        spoilt.push_back(spoil(field));
+    }
+    spoilt.push_back(memory);
+    spoilt.back().pass_time = nan;
+    for (std::size_t i = 0; i < spoilt.size(); ++i) {
+        INFO("field " << i);
+        for (int k = 0; k < 3; ++k) {
+            const StepResult r = step(ship, {}, point, spoilt[i], dt);
+            CHECK(r.report.status != Status::InvalidInput);
+            CHECK(std::isfinite(r.report.requested.force.y));
+            spoilt[i] = r.memory;
+        }
+        CHECK(std::isfinite(length(spoilt[i].aim_rate)));
+        CHECK(std::isfinite(length(spoilt[i].pass_velocity)));
+    }
 }
 
 TEST_CASE("step: nothing asked for, nothing fired") {

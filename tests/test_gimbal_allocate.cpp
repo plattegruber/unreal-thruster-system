@@ -156,6 +156,42 @@ TEST_CASE("gimbal: anything that some angles and thrusts can do gets done") {
     CHECK(failures <= 3);
 }
 
+TEST_CASE("gimbal: nozzles with a lot of range next to ones with hardly any") {
+    // Few thrusters in one plane, along one line, of very different sizes: most requests that
+    // they can do at all leave some of them no choice.
+    int short_of_it = 0;
+    for (int i = 0; i < 6000; ++i) {
+        INFO("ship " << i);
+        Random random(43'000'000u + static_cast<unsigned>(i));
+        Ship ship = body_only();
+        const int count = 2 + random.below(5);
+        const auto in_plane = [&] {
+            const double angle = random.between(0, 2 * pi);
+            return Vec3{std::cos(angle), std::sin(angle), 0};
+        };
+        for (int k = 0; k < count; ++k) {
+            const double along = random.between(-1, 1);
+            Thruster t{.position = {along, random.between(-2e-3, 2e-3), 0},
+                       .direction = in_plane(),
+                       .max_thrust = random.below(3) == 0 ? 1.0 : 1000.0};
+            const double ranges[] = {0.01, 0.1, 0.5, 1.0, pi / 2};
+            if (random.below(3) > 0) {
+                const double range = ranges[random.below(5)];
+                t.gimbal = random.below(2) == 0
+                               ? Gimbal::cone(range, infinity)
+                               : Gimbal::hinge({0, 0, 1}, random.below(2) == 0 ? 0 : -range,
+                                               range, infinity);
+            }
+            ship.thrusters.push_back(t);
+        }
+        ship.settings.priority = static_cast<Priority>(random.below(3));
+        const Wrench wanted = attainable_wrench(random, frozen(ship, any_deflection(random, ship)));
+        const Allocation a = Bench{.ship = ship}.ask(wanted);
+        if (!(off_by(ship, wanted, a) < 1e-4)) ++short_of_it;
+    }
+    CHECK(short_of_it <= 3);
+}
+
 // The best answer over a grid of angles, for ships with two movable thrusters. The library may
 // not be worse than that, whatever the priority.
 TEST_CASE("gimbal: as good as trying every angle") {

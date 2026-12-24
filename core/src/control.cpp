@@ -36,9 +36,15 @@ constexpr double lag_allowance = 1.5;
 // The same for nozzles that take time to swing round. Asking for less does not get them there
 // any sooner, so the whole loop has to be slower.
 constexpr double swing_allowance = 0.75;
-// On/off thrusters change the speed in steps. An error of less than this share of a step is best
-// left alone: a pulse would only turn it into one the other way.
+// On/off thrusters change the speed in steps, and so do those with a minimum thrust. An error of
+// less than this share of a step is best left alone: a pulse would only turn it into one the other
+// way.
 constexpr double worth_a_pulse = 0.55;
+// Unless gentler thrusters can take out a whole step within this many ticks.
+constexpr double gentle_ticks = 1000;
+
+// A ship that takes more turns than this to stop spinning is tumbling. Stopping comes first then.
+constexpr double tumbling_turns = 1;
 
 struct Craft {
     // With the movable thrusters free to point anywhere they can, as in make_swivel_layout().
@@ -56,8 +62,11 @@ struct Craft {
     std::array<Vec3, max_thrusters> nominal{};       // direction, unit
     std::array<Vec3, max_thrusters> pointing{};      // where the nozzle points now, unit
     std::array<double, max_thrusters> range{};       // rad, furthest it goes from nominal
-    std::array<bool, max_thrusters> pulses{};        // on/off thrusters
+    // The least that each thruster can do for a tick, as a share of its most: all of it if it is
+    // an on/off thruster, or down to its minimum.
+    std::array<double, max_thrusters> least{};
     bool any_pulses = false;
+    bool any_minimum = false;
     Quat to_body{};
     Vec3 rate{};
     Vec3 center{};      // of mass, reference frame
@@ -179,27 +188,151 @@ double travel_time(double distance, double speed, double push, double brake, dou
 
 // ---- What the thrusters can do ---------------------------------------------------------
 
+// What thrusters that cannot run gently do in one tick at their lowest thrust.
+struct Pulse {
+    double size = 0;   // change of speed
+    double share = 0;  // of what they do at full thrust: 1 for on/off thrusters
+};
+
 struct Push {
     double scale = 0;     // times the direction asked about
     double build_up = 0;  // s, until it is there in full
     double swing = 0;     // s, until the nozzles point the right way, coming from the wrong one
     double ready = 0;     // s, the same from where they are now
     double unready = 0;   // s, the same from the far end of their range
-    // The smallest change of speed that can be made this way, if it takes on/off thrusters: a
-    // pair of them firing for one tick. Otherwise zero.
-    double pulse = 0;
+    Pulse pulse{};        // the smallest that pays; see smallest_pulse()
 };
 
-// The part of the direction asked about that on/off thrusters are not needed for.
-double steady_scale(const Craft& craft, const Layout& layout, const Wrench& committed,
-                    const Wrench& direction, Rest rest) {
-    Layout steady = layout;
-    bool any = false;
-    for (std::size_t i = 0; i < layout.count; ++i) {
-        if (craft.pulses[layout.thruster[i]] && !layout.stuck[i]) steady.cap[i] = 0;
-        any = any || steady.cap[i] > 0;
+// attainable_scale(), but a thruster that would have to run below its minimum does not count: it
+// would stay off. Unless there is no other way, and then it has to go on and off.
+double usable_scale(const Craft& craft, const Layout& layout, const Wrench& committed,
+                    const Wrench& direction, Rest rest = Rest::Zero, Caps* use = nullptr) {
+    if (!craft.any_minimum) return attainable_scale(layout, committed, direction, rest, use);
+    Caps share{};
+    double scale = attainable_scale(layout, committed, direction, rest, &share);
+    Layout usable = layout;
+    const Vec6 way = layout.to_scaled(direction);
+    for (int round = 0; round < 4 && scale > 0; ++round) {
+        bool any = false;
+        double total = 0, dropped = 0;  // along the direction
+        for (std::size_t i = 0; i < layout.count; i += layout.ways[i]) {
+            double all = 0, part = 0;
+            for (std::size_t k = i; k < i + layout.ways[i]; ++k) {
+                all += share[k];
+                part += share[k] * layout.cap[k] * dot6(way, layout.column[k]);
+            }
+            total += part;
+            const double least = craft.least[layout.thruster[i]];
+            if (layout.stuck[i] || least >= 1 || !(all > 0) || all > (1 - 1e-6) * least) continue;
+            any = true;
+            dropped += part;
+            for (std::size_t k = i; k < i + layout.ways[i]; ++k) usable.cap[k] = 0;
+        }
+        if (!any) break;
+        Caps other{};
+        const double without = attainable_scale(usable, committed, direction, rest, &other);
+        // Some only cancel a small side effect of the others. If it takes much more than they
+        // give to do without them, it is better to put up with that.
+        const double left = total > 0 ? clamp_to(1 - dropped / total, 0, 1) : 1;
+        if (!(without > 0.5 * left * scale) || !(without > 0)) break;
+        scale = without;
+        share = other;
     }
-    return any ? attainable_scale(steady, committed, direction, rest) : 0;
+    if (use) *use = share;
+    return scale;
+}
+
+// How large an error of the speed along `direction` has to be so that one tick at the lowest thrust
+// takes out twice as much of it as it adds elsewhere. Without thrusters that cannot run gently, or
+// if gentler ones can do without them, zero. `scale` and `use` are what usable_scale() says.
+//
+// Jets come in pairs, or the one would undo with a torque what it does with its force, so this
+// looks for the best pair. A pair may push at an angle to the way; that takes a larger error.
+Pulse smallest_pulse(const Craft& craft, Layout layout, const Wrench& committed,
+                     const Wrench& direction, Rest rest, double scale, Caps use) {
+    if (!craft.any_pulses) return {};
+    const bool turning = direction.force == Vec3{};
+    const Vec3 way = normalized(turning ? craft.inverse_inertia * direction.torque
+                                        : direction.force);
+    struct Kick {
+        Vec3 change{};  // of speed
+        Vec3 stray{};   // force along with a torque, or the other way round
+        double force = 0;
+        double along = 0;  // the way
+        double part = 0;   // of what all of them do that way
+    };
+    Pulse pulse;
+    while (true) {
+        constexpr std::size_t enough = 32;
+        std::array<Kick, enough> kicks{};
+        std::size_t count = 0;
+        double largest = 0, pulsed = 0, steady = 0, sum = 0, share_of_most = 0;
+        bool any_on_off = false;
+        for (std::size_t i = 0; i < layout.count; i += layout.ways[i]) {
+            Vec6 net{};
+            double share = 0;
+            for (std::size_t k = i; k < i + layout.ways[i]; ++k) {
+                share += use[k];
+                for (std::size_t r = 0; r < 6; ++r) net[r] += use[k] * layout.column[k][r];
+            }
+            if (layout.stuck[i] || !(share > 0) || !(layout.cap[i] > 0)) continue;
+            const double least = craft.least[layout.thruster[i]];
+            const double unit = layout.force_scale * layout.cap[i] / share;
+            const Vec3 force = Vec3{net[0], net[1], net[2]} * unit;
+            const Vec3 torque = Vec3{net[3], net[4], net[5]} * (unit * layout.length_scale);
+            Kick p{.change = turning ? craft.inverse_inertia * torque : force * (1 / craft.mass),
+                   .stray = turning ? force : torque * (1 / layout.length_scale),
+                   .force = length(force)};
+            p.along = dot(p.change, way);
+            if (!(p.along > 0)) continue;
+            if (!(least > 0)) {
+                steady += share * p.along;
+                continue;
+            }
+            p.part = share * p.along;
+            pulsed += p.part;
+            share_of_most += p.part * least;
+            sum += share * p.along * p.along * least;
+            largest = larger(largest, least * layout.cap[i]);
+            any_on_off = any_on_off || least >= 1;
+            p.change = p.change * least;
+            p.stray = p.stray * least;
+            p.force *= least;
+            p.along *= least;
+            if (count < enough) kicks[count++] = p;
+        }
+        if (!(pulsed > 1e-6 * steady)) return {};
+
+        // Each with its best partner, counting for as much as it contributes.
+        double total = 0, parts = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const Kick& a = kicks[i];
+            double best = infinity;
+            for (std::size_t j = 0; j < count; ++j) {
+                const Kick b = j == i ? Kick{} : kicks[j];
+                if (length(a.stray + b.stray) > 0.3 * (a.force + b.force)) continue;
+                const Vec3 change = a.change + b.change;
+                best = smaller(best, dot(change, change) / (a.along + b.along));
+            }
+            if (!(best < infinity)) continue;
+            total += a.part * best;
+            parts += a.part;
+        }
+        double present = parts > 0 ? total / parts : 2 * sum / pulsed;  // or it takes more of them
+        present = smaller(present, scale) * craft.dt;
+        if (pulse.size > 0 && present >= pulse.size) return pulse;
+        pulse = {.size = present, .share = share_of_most / pulsed};
+
+        // Thrusters that are gentler can put it right too, if they are not far too weak. If any of
+        // them are on/off, however, the rest of those fire along with them.
+        for (std::size_t i = 0; i < layout.count; ++i) {
+            const double least = craft.least[layout.thruster[i]];
+            const bool coarse = any_on_off ? least >= 1 : least * layout.cap[i] > 0.5 * largest;
+            if (coarse && !layout.stuck[i]) layout.cap[i] = 0;
+        }
+        scale = usable_scale(craft, layout, committed, direction, rest, &use);
+        if (!(scale * gentle_ticks * craft.dt > pulse.size)) return pulse;
+    }
 }
 
 Push push_along(const Craft& craft, const Wrench& committed, const Wrench& direction) {
@@ -208,15 +341,14 @@ Push push_along(const Craft& craft, const Wrench& committed, const Wrench& direc
     const Rest rest = turning ? craft.force_with_torque : Rest::Zero;
     Caps use{};
     Push push;
-    push.scale = attainable_scale(layout, committed, direction, rest, &use);
+    push.scale = usable_scale(craft, layout, committed, direction, rest, &use);
     if (!(push.scale > 0)) return push;
     // Each thruster counts for as much as it contributes.
     const Vec6 way = layout.to_scaled(direction);
-    const double size = dot6(way, way);
-    double total = 0, weighted = 0, swinging = 0, ready = 0, unready = 0, pulsed = 0, pulse = 0;
+    double total = 0, weighted = 0, swinging = 0, ready = 0, unready = 0;
     for (std::size_t i = 0; i < layout.count;) {
         // The columns of one thruster together.
-        const std::size_t first = i, end = i + layout.ways[i], thruster = layout.thruster[i];
+        const std::size_t end = i + layout.ways[i], thruster = layout.thruster[i];
         double part = 0;
         Vec3 net{};
         for (; i < end; ++i) {
@@ -234,10 +366,6 @@ Push push_along(const Craft& craft, const Wrench& committed, const Wrench& direc
             ready += share * angle_from_to(craft.pointing[thruster], net);
             unready += share * (lean + craft.range[thruster]);
         }
-        if (craft.pulses[thruster] && part > 0) {
-            pulsed += part;
-            pulse += part * std::abs(dot6(way, layout.column[first])) * layout.cap[first] / size;
-        }
     }
     if (total > 0) {
         push.build_up = weighted / total;
@@ -245,10 +373,7 @@ Push push_along(const Craft& craft, const Wrench& committed, const Wrench& direc
         push.ready = ready / total;
         push.unready = unready / total;
     }
-    if (pulsed > 1e-6 * total &&
-        !(steady_scale(craft, layout, committed, direction, rest) > 0.01 * push.scale)) {
-        push.pulse = smaller(2 * pulse / pulsed, push.scale) * craft.dt;
-    }
+    push.pulse = smallest_pulse(craft, layout, committed, direction, rest, push.scale, use);
     return push;
 }
 
@@ -268,12 +393,33 @@ void limit_to_reach(Craft& craft) {
     }
 }
 
-// With on/off thrusters: whether to do nothing about it for now, because the speed is wrong by
-// less than a pulse, and the acceleration that would be needed anyway is negligible too.
-bool leave_it(const Craft& craft, double pulse, Vec3 speed_error, Vec3 steady) {
-    const double enough = worth_a_pulse * pulse;
-    return pulse > 0 && length(speed_error) <= enough &&
-           length(steady) * approach_ticks * craft.dt <= enough;
+// With thrusters that cannot run gently: whether to do nothing about it for now, because the speed
+// is wrong by less than a pulse, and the acceleration that would be needed anyway is negligible
+// too. Well within the tolerance the ship may drift from one end to the other before it takes
+// another pulse to turn back. But it has to before it drifts out.
+enum class Drifting { No, AtRest, Out };
+bool leave_it(const Craft& craft, const Pulse& pulse, Vec3 speed_error, Vec3 steady,
+              Drifting drifting) {
+    return pulse.size > 0 && drifting != Drifting::Out &&
+           length(speed_error) <= (drifting == Drifting::AtRest ? 1 : worth_a_pulse) * pulse.size &&
+           length(steady) * approach_ticks * craft.dt <= worth_a_pulse * pulse.size;
+}
+
+// With such thrusters the ship is left alone in the middle of the tolerance. The gentler they are,
+// the less room that takes.
+double resting_zone(const Push& a, const Push& b, double tolerance) {
+    return 0.5 * tolerance * larger(a.pulse.share, b.pulse.share);
+}
+
+Drifting how_it_drifts(double distance, double closing, double rest, double tolerance) {
+    if (distance <= rest) return Drifting::AtRest;
+    return closing < 0 && distance > 0.75 * tolerance ? Drifting::Out : Drifting::No;
+}
+
+// Close to the goal and moving in already, up to a pulse too fast is good enough. Braking would
+// only leave the ship at the edge of the tolerance.
+bool just_drift_in(double wanted, double closing, const Pulse& pulse) {
+    return closing > wanted && closing <= wanted + pulse.size;
 }
 
 // Leaves out of an angular acceleration, rate or rotation what no torque can bring about.
@@ -281,6 +427,9 @@ Vec3 within_reach(const Craft& craft, Vec3 v) {
     if (!craft.limited) return v;
     return craft.inverse_inertia * (craft.reach.keep * (craft.inertia * v));
 }
+
+// The share of the torque that keeping up a spin always leaves for changing it.
+constexpr double least_left = 0.8;
 
 // Angular acceleration available about a unit axis, one way and the other.
 struct TurnGrip {
@@ -293,13 +442,37 @@ TurnGrip grip_about(const Craft& craft, Vec3 axis, bool spinning = true) {
     const Vec3 momentum = craft.inertia * axis;
     TurnGrip grip{push_along(craft, steady, {.force = {}, .torque = momentum}),
                   push_along(craft, steady, {.force = {}, .torque = -momentum})};
-    if (spinning && (grip.speed_up.scale < 0 || grip.slow_down.scale < 0)) {
-        // Not even the present spin can be kept steady. See what there is without that.
-        return grip_about(craft, axis, false);
+    const double least = smaller(grip.speed_up.scale, grip.slow_down.scale);
+    if (spinning && length(craft.gyroscopic) > 1e-3 * least * length(momentum)) {
+        // In a fast tumble keeping the spin steady would take most of the torque, or more than
+        // there is. Then it does not get all that, see torque_to_keep_steady().
+        TurnGrip free = grip_about(craft, axis, false);
+        free.speed_up.scale *= least_left;
+        free.slow_down.scale *= least_left;
+        if (grip.speed_up.scale < free.speed_up.scale) grip.speed_up = free.speed_up;
+        if (grip.slow_down.scale < free.slow_down.scale) grip.slow_down = free.slow_down;
     }
     grip.speed_up.scale = larger(0, grip.speed_up.scale);
     grip.slow_down.scale = larger(0, grip.slow_down.scale);
     return grip;
+}
+
+// The part of the torque that keeps the turn rate steady that can be had while leaving most of what
+// there is along `more`. The rest is not needed to stop a tumble: it does not change the energy,
+// only the axis.
+Vec3 torque_to_keep_steady(const Craft& craft, Vec3 steady, Vec3 more) {
+    if (steady == Vec3{} || more == Vec3{}) return steady;
+    const auto scale = [&](Vec3 base, Vec3 direction) {
+        return usable_scale(craft, craft.turning, {.force = {}, .torque = base},
+                            {.force = {}, .torque = direction}, craft.force_with_torque);
+    };
+    const double left = scale(steady, more);
+    if (left >= 1) return steady;
+    const double free = scale({}, more);
+    if (!(free > 0) || left >= least_left * free) return steady;
+    // What is possible is convex, so in between there is at least this much in proportion.
+    if (left > 0) return steady * ((1 - least_left) * free / (free - left));
+    return steady * ((1 - least_left) * clamp_to(scale({}, steady), 0, 1));
 }
 
 // The same for braking all the way to rest. What the spin adds to the torque needed fades as the
@@ -450,6 +623,16 @@ struct Demand {
     bool together = true;
 };
 
+// Thrusters with a minimum stay off if asked for much less than that. When it is worth firing them
+// at all, this asks for the least they can do in a tick. On/off ones add up what they are asked for
+// until it is worth a pulse, so they need no help.
+void ask_for_a_pulse(const Craft& craft, const Pulse& pulse, Demand& demand) {
+    const double wanted = length(demand.first + demand.second) * craft.dt;
+    if (pulse.share >= 1 || !(pulse.size > wanted) || !(wanted > 0)) return;
+    demand.first = demand.first * (pulse.size / wanted);
+    demand.second = demand.second * (pulse.size / wanted);
+}
+
 struct AttitudePlan {
     Vec3 torque{};
     Vec3 acceleration{};  // what the ship will do
@@ -467,29 +650,31 @@ Vec3 deliver_torque(Craft& craft, const Demand& demand, double share) {
         return craft.inertia * within_reach(craft, acceleration);
     };
     const auto scale = [&](Vec3 base, Vec3 more) {
-        return attainable_scale(craft.turning, {.force = {}, .torque = base},
-                                {.force = {}, .torque = more}, craft.force_with_torque);
+        return usable_scale(craft, craft.turning, {.force = {}, .torque = base},
+                            {.force = {}, .torque = more}, craft.force_with_torque);
     };
     for (int attempt = 0; attempt < 2; ++attempt) {
-        const Vec3 steady = craft.limited ? craft.reach.keep * craft.gyroscopic : craft.gyroscopic;
-        Vec3 torque = steady;
+        const Vec3 spin = craft.limited ? craft.reach.keep * craft.gyroscopic : craft.gyroscopic;
         const Vec3 all = torque_for(demand.first + demand.second);
-        if (all == Vec3{} && steady == Vec3{}) return {};
-        if (demand.together || demand.second == Vec3{}) {
+        if (all == Vec3{} && spin == Vec3{}) return {};
+        const bool together = demand.together || demand.second == Vec3{};
+        const Vec3 first = together ? all : torque_for(demand.first);
+        const Vec3 steady = torque_to_keep_steady(craft, spin, first);
+        if (together) {
             const double s = scale(steady, all);
-            if (s > 0) return torque + all * smaller(1, share * s);
+            if (s > 0) return steady + all * smaller(1, share * s);
         } else {
-            const Vec3 first = torque_for(demand.first), second = torque_for(demand.second);
+            const Vec3 second = torque_for(demand.second);
             const double s = scale(steady, first);
             if (s > 0) {
-                torque = torque + first * smaller(1, share * s);
+                const Vec3 torque = steady + first * smaller(1, share * s);
                 const double left = scale(torque, second);
                 return torque + second * clamp_to(left, 0, 1);
             }
         }
-        // Holding the spin steady may be the part that is too much.
-        const double s = scale({}, steady + all);
-        if (s > 0) return (steady + all) * smaller(1, share * s);
+        // Holding the spin steady may be the part that is out of the question.
+        const double s = scale({}, spin + all);
+        if (s > 0) return (spin + all) * smaller(1, share * s);
         limit_to_reach(craft);
     }
     // Still not along that direction. Hand it over as it is, within reason, and the allocator
@@ -535,10 +720,12 @@ AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, con
             const double authority = share * grip.speed_up.scale;
             const Response response =
                 turning_response(craft, grip.speed_up, craft.margin * authority);
-            const double pulse = grip.speed_up.pulse;
-            if (!leave_it(craft, pulse, excess, craft.inverse_inertia * craft.gyroscopic)) {
+            const Pulse pulse = grip.speed_up.pulse;
+            if (!leave_it(craft, pulse, excess, craft.inverse_inertia * craft.gyroscopic,
+                          Drifting::No)) {
                 demand.first = way * correction(length(excess), authority, response,
                                                 response.settling * rate_gain / lone_rate_gain);
+                ask_for_a_pulse(craft, pulse, demand);
                 plan.torque = deliver_torque(craft, demand, share);
             }
             plan.progress.time_to_go = authority > 0 ? length(excess) / authority : infinity;
@@ -554,7 +741,7 @@ AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, con
             const double slow =
                 0.002 * std::sqrt(larger(authority, 1e-6 * nominal)) * (had_arrived ? 1 : 0.5);
             plan.progress.arrived = memory.attitude_arrived =
-                length(excess) <= larger(slow, 1.01 * worth_a_pulse * pulse);
+                length(excess) <= larger(slow, 1.01 * worth_a_pulse * pulse.size);
             if (!plan.progress.arrived &&
                 length(within_reach(craft, excess)) < 0.5 * length(excess)) {
                 plan.status = Status::Underactuated;
@@ -590,9 +777,18 @@ AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, con
     slowest.build_up = larger(slowest.build_up, grip.speed_up.build_up);
     slowest.swing = larger(slowest.swing, grip.speed_up.swing);
     const Response response = turning_response(craft, slowest, brake);
+    double max_rate = goal.max_rate;
     if (goal.mode == AttitudeMode::Point) {
         plan.target_rate = within_reach(craft, aim_rate(craft, goal.toward, std::sqrt(brake),
                                                         response.settling, before, memory));
+        if (max_rate < infinity) {
+            // Following the direction and catching up with it share the turn rate allowed.
+            plan.target_rate = no_longer_than(plan.target_rate, max_rate);
+            const double along = dot(plan.target_rate, turn.axis);
+            const double left =
+                max_rate * max_rate - dot(plan.target_rate, plan.target_rate) + along * along;
+            max_rate = larger(0, std::sqrt(larger(0, left)) - along);
+        }
         excess = excess - plan.target_rate;
         plan.spin = plan.target_rate;
     }
@@ -600,11 +796,9 @@ AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, con
     // Towards the goal along the turn, and no turning across it.
     const double closing = dot(excess, turn.axis);
     const Vec3 across = excess - turn.axis * closing;
-    // With on/off thrusters the ship is left alone in the middle of the tolerance.
-    const bool pulsing = grip.speed_up.pulse > 0 || grip.slow_down.pulse > 0;
-    const double rest = pulsing ? 0.5 * goal.tolerance : 0;
+    const double rest = resting_zone(grip.speed_up, grip.slow_down, goal.tolerance);
     Approach wanted = approach(larger(0, turn.angle - rest), brake, response);
-    const double fastest = smaller(goal.max_rate, spin_limit(craft, turn.axis, share));
+    const double fastest = smaller(max_rate, spin_limit(craft, turn.axis, share));
     if (wanted.speed > fastest) {
         wanted.speed = fastest;
         wanted.slope = 0;
@@ -615,11 +809,22 @@ AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, con
     demand.second =
         normalized(across) * -correction(length(across), brake, response, wanted.reaction);
     demand.together = !(along < 0 && closing > 0);
-    const Vec3 speed_error = turn.axis * (wanted.speed - closing) - across;
-    const double pulse = pulsing ? grip_about(craft, normalized(speed_error)).speed_up.pulse : 0;
-    const Vec3 steady =
-        craft.inverse_inertia * craft.gyroscopic - turn.axis * (wanted.slope * closing);
-    if (!leave_it(craft, pulse, speed_error, steady)) {
+    if (0.5 * dot(excess, excess) > tumbling_turns * 2 * pi * brake && brake > 0) {
+        // It will go round and round before it stops, so where the goal is now does not matter yet.
+        demand = {.first = normalized(excess) *
+                           -correction(length(excess), brake, response, wanted.reaction),
+                  .second = {}};
+    }
+    const bool drift_in = turn.angle < goal.tolerance &&
+                          just_drift_in(wanted.speed, closing, grip.slow_down.pulse);
+    const Vec3 speed_error = turn.axis * (drift_in ? 0 : wanted.speed - closing) - across;
+    const Vec3 wrong_way = speed_error == Vec3{} ? turn.axis : normalized(speed_error);
+    const Pulse pulse = craft.any_pulses ? grip_about(craft, wrong_way).speed_up.pulse : Pulse{};
+    const Vec3 steady = craft.inverse_inertia * craft.gyroscopic -
+                        turn.axis * (drift_in ? 0 : wanted.slope * closing);
+    if (!leave_it(craft, pulse, speed_error, steady,
+                  how_it_drifts(turn.angle, closing, rest, goal.tolerance))) {
+        ask_for_a_pulse(craft, pulse, demand);
         plan.torque = deliver_torque(craft, demand, share);
     }
     plan.acceleration = craft.inverse_inertia * (plan.torque - craft.gyroscopic);
@@ -707,8 +912,8 @@ Vec3 deliver_burn(const Craft& craft, Vec3 torque, Vec3 nose, const Demand& dema
     }
     Vec3 rest = demand.second * craft.mass;
     const auto scale = [&] {
-        return attainable_scale(craft.layout, {.force = force, .torque = torque},
-                                {.force = rest, .torque = {}});
+        return usable_scale(craft, craft.layout, {.force = force, .torque = torque},
+                            {.force = rest, .torque = {}});
     };
     double s = scale();
     if (!(s > 0)) {
@@ -724,8 +929,8 @@ Vec3 deliver_burn(const Craft& craft, Vec3 torque, Vec3 nose, const Demand& dema
 Vec3 deliver_force(const Craft& craft, Vec3 torque, Vec3 steady, const Demand& demand, bool arrived,
                    Vec3 drift) {
     const auto scale = [&](Vec3 base, Vec3 more) {
-        return attainable_scale(craft.layout, {.force = base, .torque = torque},
-                                {.force = more, .torque = {}});
+        return usable_scale(craft, craft.layout, {.force = base, .torque = torque},
+                            {.force = more, .torque = {}});
     };
     const Vec3 base = steady * craft.mass;
     const Vec3 first = demand.first * craft.mass, second = demand.second * craft.mass;
@@ -788,8 +993,10 @@ TranslationPlan plan_translation(const Craft& craft, const Translation& goal, co
     p.rate_error = trip.true_excess;
     Demand demand;
     Vec3 to_change = -trip.excess, extra = trip.acceleration;
+    Vec3 ahead{};
     double able = 0;
     double impossible = 0;  // m, of the distance
+    Drifting drifting = Drifting::No;
     if (goal.mode != TranslationMode::GoTo) {
         const Vec3 way = normalized(-trip.excess);
         const Push push = way == Vec3{} ? Push{} : push_later(way);
@@ -868,15 +1075,20 @@ TranslationPlan plan_translation(const Craft& craft, const Translation& goal, co
                 larger(response.settling, std::sqrt(goal.position_tolerance / authority));
         }
 
+        ahead = way;
         const double closing = dot(trip.excess, way);
         const Vec3 sideways = trip.excess - way * closing;
-        const bool pulsing = brake.pulse > 0 || push.pulse > 0;
-        const double rest = pulsing ? 0.5 * goal.position_tolerance : 0;
+        const double rest = resting_zone(push, brake, goal.position_tolerance);
         // Braking starts once the nozzles have come round.
         Approach wanted =
             approach(larger(0, distance - rest), authority, response, wait + brake.ready);
-        if (wanted.speed > goal.max_speed) {
-            wanted.speed = goal.max_speed;
+        // Once there, moving back to the middle is not worth leaving the tolerance for, and the
+        // last pulse may add as much again.
+        const double fastest = had_arrived && brake.pulse.size > 0
+                                   ? smaller(goal.max_speed, 0.5 * goal.velocity_tolerance)
+                                   : goal.max_speed;
+        if (wanted.speed > fastest) {
+            wanted.speed = fastest;
             wanted.slope = 0;
         }
         // Asking for more than there is would drown the sideways part.
@@ -890,18 +1102,28 @@ TranslationPlan plan_translation(const Craft& craft, const Translation& goal, co
         // The direction to the goal swings as the ship drifts sideways; swing the speed with it.
         if (distance > 0) demand.second = demand.second - sideways * (wanted.speed / distance);
         demand.together = !(along < 0 && closing > 0);
-        to_change = way * (wanted.speed - closing) - sideways;
-        extra = extra - way * (wanted.slope * closing);
-        p.time_to_go = wait + travel_time(distance, closing, push.scale, authority, goal.max_speed);
+        drifting = how_it_drifts(distance, closing, rest, goal.position_tolerance);
+        const bool drift_in = distance < goal.position_tolerance &&
+                              just_drift_in(wanted.speed, closing, brake.pulse);
+        to_change = way * (drift_in ? 0 : wanted.speed - closing) - sideways;
+        extra = extra - way * (drift_in ? 0 : wanted.slope * closing);
+        // Sideways speed takes time to stop, and the way back gets longer meanwhile.
+        const double drift = length(sideways);
+        const double stopping = drift > 0 ? drift / authority : 0;
+        p.time_to_go = wait + stopping +
+                       travel_time(std::hypot(distance, 0.5 * drift * stopping), closing,
+                                   push.scale, authority, goal.max_speed);
     }
     // Turning to burn again takes long, so when burning do not stop at the very edge.
     const double strictness = had_arrived ? 1 : (burn ? 0.5 : 0.9);
     p.arrived = p.rate_error <= strictness * goal.velocity_tolerance &&
                 p.error <= strictness * goal.position_tolerance;
-    const double pulse = craft.any_pulses ? push_later(normalized(to_change)).pulse : 0;
+    const Vec3 wrong_way = to_change == Vec3{} ? ahead : normalized(to_change);
+    const Pulse pulse = craft.any_pulses ? push_later(wrong_way).pulse : Pulse{};
     if (burn) {
         plan.force = deliver_burn(craft, attitude.torque, burn->nose, burn->demand);
-    } else if (!leave_it(craft, pulse, to_change, extra)) {
+    } else if (!leave_it(craft, pulse, to_change, extra, drifting)) {
+        ask_for_a_pulse(craft, pulse, demand);
         plan.force = deliver_force(craft, attitude.torque, trip.acceleration, demand, p.arrived,
                                    trip.excess);
     }
@@ -922,8 +1144,9 @@ struct Swing {
     double settling = 0;  // s, how quickly the ship follows small changes in the direction
 };
 
-// Swinging the unit vector `from` round to `to`, starting at the present turn rate.
-Swing swing_between(Craft& craft, Vec3 from, Vec3 to, Vec3 remembered) {
+// Swinging the unit vector `from` round to `to`, starting at the present turn rate and turning no
+// faster than `max_rate`.
+Swing swing_between(Craft& craft, Vec3 from, Vec3 to, Vec3 remembered, double max_rate) {
     const Vec3 toward = rotate(conjugate(craft.to_body), to);
     const Turn turn = turn_to_point(craft, from, toward, remembered);
     Vec3 axis = turn.axis == Vec3{} ? square_to(from) : turn.axis;
@@ -938,7 +1161,7 @@ Swing swing_between(Craft& craft, Vec3 from, Vec3 to, Vec3 remembered) {
     Swing swing{.time = 0, .settling = response.settling + lag_allowance * response.build_up};
     if (turn.angle > 0.02) {
         swing.time = travel_time(turn.angle, dot(craft.rate, axis), grip.speed_up.scale, brake,
-                                 spin_limit(craft, axis, 1)) +
+                                 smaller(max_rate, spin_limit(craft, axis, 1))) +
                      2 * swing.settling;
     }
     return swing;
@@ -957,7 +1180,7 @@ double gentlest_burn(const Craft& craft, const Ship& ship, Vec3 nose) {
         const Thruster& t = ship.thrusters[i];
         if (t.availability == Availability::Disabled || t.max_thrust <= 0) continue;
         if (dot(craft.nominal[i], nose) < 0.5) continue;
-        if (!craft.pulses[i]) least += t.min_thrust;
+        if (t.throttling != Throttling::OnOff) least += t.min_thrust;
         most += t.max_thrust;
     }
     return least > 0 ? least / most : 0;
@@ -973,6 +1196,7 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
     const Vec3 nose = strongest * (1 / push);
     const Translation& goal = command.translation;
     const bool go = goal.mode == TranslationMode::GoTo;
+    const double max_rate = command.attitude.max_rate;
     const bool was_on = before.turning_to_burn;
     const Vec3 last_aim = was_on ? craft.body(before.burn_direction) : Vec3{};
 
@@ -1013,14 +1237,14 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
     const auto push_later = [&](Vec3 direction, Vec3 steady = {}) {
         const Vec3 force = turned(-later.rotation, direction) * craft.mass;
         const Vec3 base = turned(-later.rotation, steady) * craft.mass;
-        return larger(0, attainable_scale(craft.layout, {.force = base, .torque = {}},
-                                          {.force = force, .torque = {}}));
+        return larger(0, usable_scale(craft, craft.layout, {.force = base, .torque = {}},
+                                      {.force = force, .torque = {}}));
     };
     double without = later.time_to_go;
     if (was_on && has_heading) {
         // It would have to turn first.
         const Swing back =
-            swing_between(craft, nose, turned(later.rotation, nose), before.turn_axis);
+            swing_between(craft, nose, turned(later.rotation, nose), before.turn_axis, max_rate);
         without = back.time;
     }
     if (go) {
@@ -1047,10 +1271,12 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
                       .build_up = build_up};
     double half_turn = -1;  // s, worked out only if needed
     const auto turning_round = [&] {
-        if (half_turn < 0) half_turn = swing_between(craft, nose, -nose, before.turn_axis).time;
+        if (half_turn < 0) {
+            half_turn = swing_between(craft, nose, -nose, before.turn_axis, max_rate).time;
+        }
         return half_turn;
     };
-    const Swing to_way = swing_between(craft, nose, way, before.turn_axis);
+    const Swing to_way = swing_between(craft, nose, way, before.turn_axis, max_rate);
     double with = to_way.time;
     Vec3 aim = way, wanted{}, change = -trip.excess;  // change: of velocity, still to come
     bool finishing = false;                           // too late to change where the engine points
@@ -1059,7 +1285,7 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
 
     if (go) {
         response.settling = larger(response.settling, std::sqrt(goal.position_tolerance / brake));
-        const Swing to_brake = swing_between(craft, nose, -way, before.turn_axis);
+        const Swing to_brake = swing_between(craft, nose, -way, before.turn_axis, max_rate);
         const auto again = [&] {
             return to_way.time + turning_round() +
                    travel_time(distance, closing, onward, brake, goal.max_speed);
@@ -1098,7 +1324,7 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
             const double drift = length(sideways);
             const Wrench against{.force = normalized(sideways) * -craft.mass, .torque = {}};
             const double jitter =
-                craft.any_pulses && drift > 0 ? 2 * push_along(craft, {}, against).pulse : 0;
+                craft.any_pulses && drift > 0 ? 2 * push_along(craft, {}, against).pulse.size : 0;
             change = way * larger(0, smaller(turn_round.speed, goal.max_speed) - closing) -
                      normalized(sideways) * larger(0, drift - jitter);
             aim = normalized(change);
@@ -1139,6 +1365,7 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
     memory.turning_to_burn = true;
     memory.burn_direction = rotate(conjugate(craft.to_body), aim);
     burn.attitude = Attitude::point({.body_axis = nose, .toward = memory.burn_direction});
+    burn.attitude.max_rate = max_rate;
     if (craft.any_pulses) burn.attitude.tolerance = 0.005;  // or it might not line up well enough
     // The engine stays off until it points the right way. The shorter the burn, the less time
     // there is to put a crooked start right.
@@ -1148,7 +1375,7 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
     const double along_nose = dot(wanted + chase, nose);
     double along = open * larger(0, along_nose);
     const double gentlest = push * gentlest_burn(craft, ship, nose);
-    if (strong.pulse > 0 && surplus < worth_a_pulse * strong.pulse) along = 0;
+    if (strong.pulse.size > 0 && surplus < worth_a_pulse * strong.pulse.size) along = 0;
     if (!chasing && open > 0 && along < gentlest) {
         // Less than it can do. Fire in short bursts instead.
         along = surplus > gentlest * craft.dt ? gentlest : 0;
@@ -1157,9 +1384,11 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
     burn.demand.first = nose * along;
     // Small thrusters take out the sideways drift meanwhile. They must not be spent on the way
     // itself before the engine is lined up: pushing at an angle would add to the drift.
+    // What the engine is too strong for, they can do as well.
     burn.demand.second = wanted + chase - way * ((1 - open) * dot(wanted, way)) - burn.demand.first;
-    if (gentlest > 0)
+    if (along > 0 && gentlest > 0) {
         burn.demand.second = burn.demand.second - nose * dot(burn.demand.second, nose);
+    }
     burn.time_to_go = with;
     burn.preferred.error = preferred.shortest;
     if (command.attitude.mode != AttitudeMode::Free) {
@@ -1246,7 +1475,7 @@ double push_both_ways(const Craft& craft, Vec3 a, Vec3 b) {
     for (const Vec3 direction : {a, -a, b, -b}) {
         if (direction == Vec3{}) continue;
         const Wrench force{.force = direction * craft.mass, .torque = {}};
-        weakest = smaller(weakest, attainable_scale(craft.layout, {}, force));
+        weakest = smaller(weakest, usable_scale(craft, craft.layout, {}, force));
     }
     return weakest < infinity ? larger(0, weakest) : 0;
 }
@@ -1275,8 +1504,10 @@ void schedule_passage(Craft& craft, const Attitude& attitude, const Passage& pas
     const Vec3 nose = normalized(strongest);
     if (!attitude.serve_translation || nose == Vec3{} || way == Vec3{}) return;
     // Turn, burn, turn round, burn. Or else straight through at the speed asked for.
-    const double turning = swing_between(craft, nose, way, memory.turn_axis).time;
-    const double half_turn = swing_between(craft, nose, -nose, memory.turn_axis).time;
+    const double turning =
+        swing_between(craft, nose, way, memory.turn_axis, attitude.max_rate).time;
+    const double half_turn =
+        swing_between(craft, nose, -nose, memory.turn_axis, attitude.max_rate).time;
     if (!(turning + half_turn < infinity)) return;
     Passage burn = passage;
     burn.way = burn.way - burn.velocity * turning;
@@ -1471,9 +1702,11 @@ void make_craft(const Ship& ship, const BodyState& state, const Memory& memory, 
     craft.inverse_inertia = inverse_of(ship.body.inertia);
     for (std::size_t i = 0; i < ship.thrusters.size(); ++i) {
         const Thruster& t = ship.thrusters[i];
-        craft.pulses[i] = t.throttling == Throttling::OnOff;
-        craft.any_pulses = craft.any_pulses || craft.pulses[i];
-        craft.build_up[i] = craft.pulses[i] ? 0 : 1 / t.max_throttle_rate;
+        const bool on_off = t.throttling == Throttling::OnOff;
+        craft.least[i] = on_off ? 1 : t.max_thrust > 0 ? t.min_thrust / t.max_thrust : 0;
+        craft.any_pulses = craft.any_pulses || craft.least[i] > 0;
+        craft.any_minimum = craft.any_minimum || (!on_off && craft.least[i] > 0);
+        craft.build_up[i] = on_off ? 0 : 1 / t.max_throttle_rate;
         craft.nominal[i] = normalized(t.direction);
         craft.pointing[i] = craft.nominal[i];
         craft.swing_rate[i] = infinity;
@@ -1498,20 +1731,46 @@ void make_craft(const Ship& ship, const BodyState& state, const Memory& memory, 
     craft.gyroscopic = cross(craft.rate, craft.inertia * craft.rate);
 }
 
+// Memory comes back by way of the host, perhaps from a saved game or over a network. Anything in
+// it that makes no sense is forgotten, or it might stay there for good.
+Memory usable_memory(const Memory& saved, double dt) {
+    Memory memory = saved;
+    const auto is_direction = [](Vec3 v) { return is_finite(v) && length(v) < 2; };
+    if (!is_direction(memory.turn_axis)) memory.turn_axis = {};
+    if (!is_direction(memory.burn_direction)) {
+        memory.burn_direction = {};
+        memory.turning_to_burn = false;
+    }
+    if (!is_direction(memory.aim) || !is_finite(memory.aim_rate) ||
+        length(memory.aim_rate) * dt > pi) {
+        memory.aim = memory.aim_rate = {};
+    }
+    // The time is infinite if there is no telling, but never NaN.
+    if (!is_finite(memory.pass_point) || !is_finite(memory.pass_velocity) ||
+        !(memory.pass_time <= infinity) || memory.passing > Passing::Done) {
+        memory.passing = Passing::No;
+        memory.pass_point = memory.pass_velocity = {};
+        memory.pass_time = 0;
+    }
+    return memory;
+}
+
 }  // namespace
 }  // namespace detail
 
 ControlResult control(const Ship& ship, const BodyState& state, const Command& command,
-                      const Memory& memory, double dt) {
+                      const Memory& saved, double dt) {
     using namespace detail;
 
     ControlResult result;
-    result.memory = memory;
+    result.memory = saved;
     if (!is_finite(dt) || dt <= 0 || !validate(ship).ok() || !validate(state).ok() ||
         !validate(command).ok()) {
         result.status = Status::InvalidInput;
+        result.memory.thrust = {};  // everything is off
         return result;
     }
+    const Memory memory = usable_memory(saved, dt);
     Craft craft;
     make_craft(ship, state, memory, dt, craft);
 

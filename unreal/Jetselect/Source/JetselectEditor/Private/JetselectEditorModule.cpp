@@ -11,7 +11,8 @@ class FJetselectEditorModule : public IModuleInterface
 public:
 	virtual void StartupModule() override
 	{
-		// There is no editor engine when cooking or running commandlets.
+		// The plugin loads this module after the engine is up, because the editor engine does not
+		// exist before. It never does when cooking or running commandlets.
 		if (GUnrealEd)
 		{
 			const TSharedPtr<FComponentVisualizer> Visualizer = MakeShared<FJetselectVisualizer>();

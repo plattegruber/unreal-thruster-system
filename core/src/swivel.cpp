@@ -1,5 +1,7 @@
 #include "swivel.h"
 
+#include "closest.h"
+
 #include <cmath>
 
 namespace jetselect::detail {
@@ -103,6 +105,28 @@ Vec6 real_wrench(const Mount& t, Vec3 x) {
     const Vec3 real = real_thrust(t, x);
     const Vec3 f = (real * t.flat + t.hinge * (t.lean * length(real))) * t.weight;
     return as_vec6(f, cross(t.arm, f));
+}
+
+// The same per unit of x along `way`, and per unit that x moves to the side.
+Vec6 real_wrench_along(const Mount& t, Vec3 way) {
+    const Vec3 f = (way * t.flat + t.hinge * t.lean) * t.weight;
+    return as_vec6(f, cross(t.arm, f));
+}
+Vec6 wrench_sideways(const Mount& t, Vec3 side) {
+    const Vec3 f = side * (t.flat * t.weight);
+    return as_vec6(f, cross(t.arm, f));
+}
+
+// The closest to x that the thruster can really do.
+Vec3 within_range(const Mount& t, Vec3 x) {
+    const double size = length(x);
+    if (!(size > 0)) return real_thrust(t, x);
+    const double angle = angle_apart(t.middle, x);
+    if (angle > t.half) {
+        const Vec3 across = normalized(x - t.middle * dot(x, t.middle));
+        x = (t.middle * std::cos(t.half) + across * std::sin(t.half)) * size;
+    }
+    return real_thrust(t, x);
 }
 
 // How x gives way when the pull on it changes: by share[k] of the change along way[k].
@@ -384,6 +408,14 @@ struct Planner {
         return sum;
     }
 
+    // What the target has over what the thrusters would really make.
+    Vec6 left_of(const Vec6& target) const {
+        Vec6 left = real_total();
+        for (std::size_t r = 0; r < 6; ++r) left[r] = target[r] - left[r];
+        ignore_some(p, left);
+        return left;
+    }
+
     // As close as possible to the centers, with exactly this wrench. What a pass leaves over is
     // added to the target of the next. Returns false if it is out of reach.
     bool deliver(const Vec6& target) {
@@ -394,7 +426,8 @@ struct Planner {
         // It does not get much closer than this on the very edge of what is possible.
         const double close_enough = 2e-7 * goal;
         double error = infinity;
-        std::array<Vec3, max_thrusters> kept{};
+        std::array<Vec3, max_thrusters> kept{}, best{};
+        double best_error = infinity;
         for (int pass = 0; pass < 14; ++pass) {
             solve_mounts(p, pass == 0 ? result.iterations + 15 : limit, result);
             if (pass == 0 && !result.converged) {
@@ -402,11 +435,13 @@ struct Planner {
                 solve_from_afar();
             }
             const double turned = follow();
-            Vec6 left = real_total();
-            for (std::size_t r = 0; r < 6; ++r) left[r] = target[r] - left[r];
-            ignore_some(p, left);
+            const Vec6 left = left_of(target);
             const double before = error;
             error = relative_size(left);
+            if (error < best_error) {
+                best_error = error;
+                best = result.x;
+            }
             if (error <= 1e-13 * goal) return true;
             if (before <= close_enough && error >= before) {
                 result.x = kept;
@@ -416,7 +451,112 @@ struct Planner {
             if (pass > 1 && error > 0.3 * before && turned < 1e-3) break;
             add_scaled(p.target, left, 1);
         }
-        return error <= close_enough;
+        if (error <= close_enough) return true;
+        result.x = best;
+        return best_error < 0.3 * goal && finish(target);
+    }
+
+    // A request that leaves some thrusters no choice at all, as it does on the very edge of what
+    // is possible, may call for multipliers without end, and passes that never get there. From
+    // close by it can be reached another way: treat small changes of angle and thrust as if they
+    // were thrusters of their own, find the changes that come closest, and repeat.
+    bool finish(const Vec6& target) {
+        const double goal = relative_size(target);
+        double most_turn = 0.3;  // rad, for which that is about right
+        double error = relative_size(left_of(target));
+        allow_more();
+        for (int round = 0; round < 25 && result.iterations < limit; ++round) {
+            const std::array<Vec3, max_thrusters> before = result.x;
+            const Changes changes = small_changes(most_turn);
+            ClosestProblem step = changes.step;
+            step.target = left_of(target);
+            ClosestResult found;
+            find_closest(step, found);
+            result.iterations += found.iterations;
+            for (std::size_t k = 0; k < step.count; ++k) {
+                Vec3& x = result.x[changes.thruster[k]];
+                x = x + changes.way[k] * found.x[k];
+            }
+            for (std::size_t i = 0; i < p.count; ++i) {
+                result.x[i] = p.mount[i].most > 0 ? within_range(p.mount[i], result.x[i]) : Vec3{};
+            }
+            const double now = relative_size(left_of(target));
+            if (now <= 1e-12 * goal) return true;
+            if (now < error) {
+                if (now > 0.5 * error) most_turn *= 0.5;
+                error = now;
+            } else {
+                result.x = before;
+                if (error <= 1e-9 * goal) return true;
+                most_turn *= 0.25;
+                if (most_turn < 1e-6) break;
+            }
+        }
+        return error <= 2e-7 * goal;
+    }
+
+    struct Changes {
+        ClosestProblem step{};
+        std::array<Vec3, max_ways> way{};  // of x, per unit
+        std::array<std::size_t, max_ways> thruster{};
+
+        void add(const Planner& planner, std::size_t i, const Vec6& wrench, Vec3 change,
+                 double lowest, double highest) {
+            const std::size_t k = step.count;
+            // The thrusters that cannot turn come first and need one place each.
+            if (k == max_ways || !(highest > lowest)) return;
+            step.column[k] = wrench;
+            ignore_some(planner.p, step.column[k]);
+            step.lower[k] = smaller(lowest, 0);
+            step.upper[k] = larger(highest, 0);
+            way[k] = change;
+            thruster[k] = i;
+            ++step.count;
+        }
+    };
+    Changes small_changes(double most_turn) const {
+        Changes c;
+        for (std::size_t i = 0; i < p.count; ++i) {  // thrust
+            const Mount& t = p.mount[i];
+            const double size = length(result.x[i]);
+            if (!(t.most > 0) || (size <= 1e-9 * t.most && t.half > 0)) continue;
+            const Vec3 way = size > 0 ? result.x[i] * (1 / size) : t.ahead;
+            c.add(*this, i, real_wrench_along(t, way), way, t.least - size, t.most - size);
+        }
+        for (std::size_t i = 0; i < p.count; ++i) {  // angle
+            const Mount& t = p.mount[i];
+            const double size = length(result.x[i]);
+            if (!(t.most > 0) || !(t.half > 0)) continue;
+            const bool hinged = !(t.hinge == Vec3{});
+            if (size <= 1e-9 * t.most) {
+                // It is off, so it can start any way it likes.
+                const Vec3 side = hinged ? cross(t.hinge, t.middle) : square_to(t.middle);
+                const Vec3 other = cross(t.middle, side);
+                const auto start = [&](Vec3 way) {
+                    c.add(*this, i, real_wrench_along(t, way), way, 0, t.most);
+                };
+                start(t.middle);
+                for (const double sign : {1.0, -1.0}) {
+                    start(t.middle * std::cos(t.half) + side * (sign * std::sin(t.half)));
+                    if (hinged) continue;
+                    start(t.middle * std::cos(t.half) + other * (sign * std::sin(t.half)));
+                }
+                continue;
+            }
+            const Vec3 way = result.x[i] * (1 / size);
+            const Vec3 from_middle = cross(t.middle, way);
+            const double angle = angle_apart(t.middle, way);
+            // Away from the middle, and for a cone also around it.
+            const Vec3 axis = hinged ? t.hinge * (dot(t.hinge, from_middle) < 0 ? -1.0 : 1.0)
+                                     : (angle > 1e-9 ? normalized(from_middle) : square_to(way));
+            const auto turn = [&](Vec3 side, double back, double onward) {
+                c.add(*this, i, wrench_sideways(t, side), side, -smaller(back, most_turn) * size,
+                      smaller(onward, most_turn) * size);
+            };
+            turn(cross(axis, way), t.half + angle, larger(0, t.half - angle));
+            if (!hinged) turn(axis, most_turn, most_turn);
+        }
+        return c;
     }
 
     double half_strength(std::size_t first) const {
@@ -568,18 +708,24 @@ struct Planner {
         ignore_some(p, wanted);
         Vec6 lost = request;
         add_scaled(lost, wanted, -1);
-        if (dot6(lost, lost) <= 1e-12 * dot6(request, request) && deliver(wanted)) return true;
+        // If next to nothing is lost, the best answer is still to deliver the rest.
+        const double lost_share = dot6(lost, lost) / dot6(request, request);
+        const bool complete = lost_share <= 1e-12;
+        if (lost_share <= 1e-6 && deliver(wanted)) return complete;
         allow_more();
         switch (priority) {
             case Priority::TorqueFirst: approach_in_order(request, torque_rows); break;
             case Priority::ForceFirst: approach_in_order(request, force_rows); break;
-            case Priority::Balanced:
-                wanted = possible_part(wanted);
+            case Priority::Balanced: {
+                const Vec6 part = possible_part(wanted);
                 allow_more();
-                approach_in_proportion(wanted);
+                approach_in_proportion(part);
                 break;
+            }
         }
-        return false;
+        // This close it may have been possible after all.
+        return complete && relative_size(left_of(wanted)) <= 1e-2 * relative_size(wanted) &&
+               finish(wanted);
     }
 };
 
@@ -691,7 +837,7 @@ void steer(const Ship& ship, const Vec6& request, double dt, Steering& s) {
     std::array<Vec3, max_thrusters> now{}, goal{}, ideal = planner.result.x;
     std::array<double, max_thrusters> reach{};
     std::array<bool, max_thrusters> held{};
-    bool all_there = true, any_worth_it = false, any_held = false;
+    bool all_there = true, any_worth_it = false, any_held = false, ideal_is_near = s.possible;
     const std::array<Mount, max_thrusters> travel = p.mount;
     for (std::size_t i = 0; i < count; ++i) {
         if (!moves[i]) continue;
@@ -703,6 +849,7 @@ void steer(const Ship& ship, const Vec6& request, double dt, Steering& s) {
         goal[i] = held[i] ? now[i] : normalized(ideal[i]);
         any_worth_it = any_worth_it || !held[i];
         any_held = any_held || (held[i] && use > 0);
+        if (use > 0 && angle_apart(now[i], normalized(ideal[i])) > reach[i]) ideal_is_near = false;
         all_there = all_there && angle_apart(now[i], goal[i]) <= reach[i];
     }
 
@@ -736,6 +883,12 @@ void steer(const Ship& ship, const Vec6& request, double dt, Steering& s) {
                 }
                 break;
             }
+        }
+    }
+    if (!exact && ideal_is_near) {
+        exact = true;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (moves[i] && !(ideal[i] == Vec3{})) goal[i] = normalized(ideal[i]);
         }
     }
     s.iterations += planner.result.iterations;

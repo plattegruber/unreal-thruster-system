@@ -81,17 +81,28 @@ struct Targets {
 struct Frame {
     jetselect::Vec3 position{};
     jetselect::Vec3 velocity{};
+    // How the places that move with the frame move within it. See frame_of.
+    jetselect::Vec3 place_velocity{};
+    jetselect::Vec3 place_acceleration{};
 };
+
+// The frame of a reference body. Places are measured from the reference point, as the user sees
+// it, but velocities from the centre of mass, the one point that a spin does not swing about.
+Frame frame_of(const Target& reference);
 
 jetselect::BodyState relative_to(const Frame& frame, const jetselect::BodyState& world);
 
 // A body seen at `age` seconds after `sampled`, moving steadily.
 jetselect::BodyState carried_forward(const jetselect::BodyState& sampled, double age);
 
+bool follows_target(AttitudeOrder order);
+bool follows_target(TranslationOrder order);
+
 // `self` is in the world frame. An order whose target is missing (perhaps it was destroyed)
-// stops the turn, or holds the velocity of the reference frame.
+// stops the turn, or holds `velocity_if_lost`, also in the world frame.
 jetselect::Command make_command(const FlightOrder& order, const jetselect::BodyState& self,
-                                const Targets& targets, const Frame& frame);
+                                const Targets& targets, const Frame& frame,
+                                jetselect::Vec3 velocity_if_lost);
 
 // Net force and torque about the centre of mass, body frame, from the individual outputs.
 jetselect::Wrench net_wrench(const jetselect::Ship& ship, const jetselect::StepResult& result);

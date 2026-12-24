@@ -139,6 +139,36 @@ TEST_CASE("property: the important half of the request comes as close as physics
     CHECK(missed > 1000);
 }
 
+TEST_CASE("property: getting the important half exactly does not cost more of the other") {
+    int compared = 0;
+    for (int i = 0; i < 2500; ++i) {
+        INFO("ship " << i);
+        Random random(13'000'000u + static_cast<unsigned>(i));
+        Ship ship = any_ship(random, 6);
+        // Known to be possible, so the best answer is at least as close.
+        const Wrench known = attainable_wrench(random, ship);
+        const double room = 1e-6 * total_cap(ship);
+
+        ship.settings.priority = Priority::TorqueFirst;
+        Wrench request = known;
+        request.force = known.force + random.vector(0.1, 3) * total_cap(ship);
+        const Allocation turn = allocate(ship, request, {}, dt);
+        EXPECT(length(turn.achieved.torque - known.torque) < 1.1 * room * size_of(ship));
+        EXPECT(length(turn.achieved.force - request.force) <=
+               length(known.force - request.force) + room);
+
+        ship.settings.priority = Priority::ForceFirst;
+        request = known;
+        request.torque = known.torque + random.vector(0.1, 3) * (total_cap(ship) * size_of(ship));
+        const Allocation push = allocate(ship, request, {}, dt);
+        EXPECT(length(push.achieved.force - known.force) < 1.1 * room);
+        EXPECT(length(push.achieved.torque - request.torque) <=
+               length(known.torque - request.torque) + room * size_of(ship));
+        compared += turn.status != Status::Ok;
+    }
+    CHECK(compared > 2000);
+}
+
 TEST_CASE("property: balanced keeps the proportions when the request points somewhere possible") {
     int scaled = 0;
     for (int i = 0; i < 3000; ++i) {

@@ -17,6 +17,7 @@
 #include <cmath>
 
 #include "attainable.h"
+#include "closest.h"
 #include "layout.h"
 #include "least_squares.h"
 #include "linear_program.h"
@@ -28,9 +29,6 @@
 namespace jetselect {
 namespace detail {
 namespace {
-
-// Squared strength, relative to the whole ship, below which half a wrench is just noise.
-constexpr double negligible = 1e-13;
 
 struct Bounds {
     Values lower{};
@@ -75,6 +73,31 @@ LeastSquares make_problem(const Job& job, const Bounds& bounds) {
 void run(Job& job, const LeastSquares& p, bool guess_set, LeastSquaresResult& result) {
     solve_least_squares(p, guess_set, result);
     job.iterations += result.iterations;
+}
+
+ClosestProblem make_closest(const Job& job, const Bounds& bounds) {
+    ClosestProblem p;
+    p.count = job.layout.count;
+    p.target = job.wanted;
+    for (std::size_t i = 0; i < p.count; ++i) {
+        p.column[i] = job.column[i];
+        p.lower[i] = bounds.lower[i];
+        p.upper[i] = bounds.upper[i];
+    }
+    return p;
+}
+
+void run(Job& job, const ClosestProblem& p, ClosestResult& result) {
+    find_closest(p, result);
+    job.iterations += result.iterations;
+    if (!result.converged) job.stopped_early = true;
+}
+
+void take(const ClosestResult& result, std::size_t count, Solution& solution) {
+    for (std::size_t i = 0; i < count; ++i) {
+        solution.x[i] = result.x[i];
+        solution.set[i] = result.set[i];
+    }
 }
 
 // The matrix that makes the solver meet its target to about `closeness` in one go, whatever
@@ -168,162 +191,56 @@ bool least_effort(Job& job, const Bounds& bounds, const Vec6& target, bool guess
     return result.converged && error <= closeness * goal;
 }
 
-// Whether to stop repeating a solve. The changes are relative; they shrink quickly until
-// they are down to rounding error and then stay there.
-bool has_settled(double change, double before) {
-    return before < infinity && (change <= 1e-12 || (change <= 1e-8 && change > 0.5 * before));
-}
-
-// The point of { column * x : lower <= x <= upper } closest to `target`, by moving to the
-// closest point that is also not far from the last one, until it stops moving.
-Vec6 closest_point(Job& job, LeastSquares& p, LeastSquaresResult& result) {
-    double strength = 0, target_size = 0;
-    for (std::size_t i = 0; i < p.count; ++i) strength += dot6(p.column[i], p.column[i]);
-    target_size = std::sqrt(dot6(p.target, p.target));
-    p.softness = {};
-    if (strength < negligible) return {};
-    const double excess = larger(1, target_size / std::sqrt(strength));
-    for (std::size_t r = 0; r < 6; ++r) p.softness[r][r] = 1e-6 * strength * excess;
-
-    result.multipliers = {};
-    Vec6 last{};
-    double change = infinity;
-    for (int pass = 0; pass < 30; ++pass) {
-        run(job, p, false, result);
-        const double before = change;
-        change = 0;
-        for (std::size_t r = 0; r < 6; ++r) {
-            change = larger(change, std::abs(result.achieved[r] - last[r]) / std::sqrt(strength));
-        }
-        last = result.achieved;
-        p.center = result.x;
-        if (!result.converged || has_settled(change, before)) break;
-    }
-    if (!result.converged) job.stopped_early = true;
-    return result.achieved;
-}
-
-// Something is still `missing` from the best the ship can do. A thruster at one of its bounds
-// that would only make that worse by leaving it is there in every best answer. Pins those,
-// so that whatever is solved next has only real choices left.
-void pin_settled(const Job& job, const Vec6& missing, const WorkingSet& set, Bounds& bounds) {
-    const double size = std::sqrt(dot6(missing, missing));
-    if (size < 1e-12) return;
-    for (std::size_t i = 0; i < job.layout.count; ++i) {
-        const double pull = dot6(job.layout.column[i], missing);
-        if (std::abs(pull) <= 1e-7 * size) continue;
-        if (pull > 0 && set[i] > 0) bounds.lower[i] = bounds.upper[i];
-        if (pull < 0 && set[i] < 0) bounds.upper[i] = bounds.lower[i];
-    }
-}
-
 // The closest wrench where the half starting at row `first` matters infinitely more than
 // the other. Narrows `bounds` to what still leads there.
 Vec6 closest_in_order(Job& job, Bounds& bounds, std::size_t first, Solution& solution) {
-    const std::size_t second = 3 - first;
-    LeastSquaresResult result;
-
     // The important half on its own.
-    LeastSquares p = make_problem(job, bounds);
-    p.center = bounds.lower;
+    ClosestProblem p = make_closest(job, bounds);
+    p.first = first;
+    p.last = first + 3;
     for (std::size_t i = 0; i < p.count; ++i) {
-        for (std::size_t r = second; r < second + 3; ++r) p.column[i][r] = 0;
         // A thruster that all but points through the centre of mass is no use for turning.
         // Do not burn a main engine at full thrust for a stray micron of lever arm.
         if (half_length(job.layout.column[i], first) < 1e-6) p.column[i] = {};
     }
-    for (std::size_t r = first; r < first + 3; ++r) p.target[r] = job.wanted[r];
-    const Vec6 best = closest_point(job, p, result);
-    if (result.converged) {
-        // The same as wanted - best, but exact even when that is a tiny difference.
-        Vec6 missing{};
-        for (std::size_t r = first; r < first + 3; ++r) {
-            missing[r] = p.softness[r][r] * result.multipliers[r];
-        }
-        pin_settled(job, missing, result.set, bounds);
+    ClosestResult result;
+    result.x = p.lower;
+    run(job, p, result);
+    // Whatever is solved next has only the real choices left.
+    for (std::size_t i = 0; i < p.count; ++i) {
+        if (result.settled[i]) bounds.lower[i] = bounds.upper[i] = result.x[i];
     }
 
     // Then the other half, holding the first where it is.
-    double strength = 0;
-    for (std::size_t r = second; r < second + 3; ++r) strength += job.gram[r][r];
-    if (strength < negligible) strength = 1;
-    const double excess =
-        larger(1, half_length(job.wanted, second) / std::sqrt(strength));
-    p.column = job.column;
-    p.lower = bounds.lower;
-    p.upper = bounds.upper;
-    p.center = bounds.lower;
-    p.softness = {};
-    add_softness(job.gram, 1e-10, first, first + 3, p.softness);
-    double held_strength = 0;
-    for (std::size_t r = 0; r < 3; ++r) {
-        p.softness[second + r][second + r] = 1e-5 * strength * excess;
-        p.target[second + r] = job.wanted[second + r];
-        p.target[first + r] = best[first + r];
-        held_strength += job.gram[first + r][first + r];
-    }
-
-    result.multipliers = {};
-    Vec6 last{};
-    LeastSquaresResult previous;
-    double change = infinity;
-    for (int pass = 0; pass < 60; ++pass) {
-        previous = result;
-        run(job, p, false, result);
-        const double before = change;
-        change = 0;
-        for (std::size_t r = second; r < second + 3; ++r) {
-            change = larger(change, std::abs(result.achieved[r] - last[r]) / std::sqrt(strength));
-        }
-        for (std::size_t r = first; r < first + 3; ++r) {
-            const double slip = std::abs(result.achieved[r] - best[r]);
-            if (slip > 0) change = larger(change, slip / std::sqrt(held_strength));
-            // What this pass leaves over is added to the target of the next.
-            p.target[r] += best[r] - result.achieved[r];
-        }
-        last = result.achieved;
-        p.center = result.x;
-        if (!result.converged || has_settled(change, before)) break;
-
-        // On the edge of what the ship can do, hundreds of passes may each make the same tiny
-        // step. Take them all at once.
-        if (pass == 0 || std::abs(change - before) > 1e-3 * change) continue;
-        const double skip = std::floor(passes_until_change(p, previous, result)) - 1;
-        if (!(skip >= 1 && skip < 1e15)) continue;
-        for (std::size_t r = 0; r < 6; ++r) {
-            result.multipliers[r] += skip * (result.multipliers[r] - previous.multipliers[r]);
-        }
-        for (std::size_t r = first; r < first + 3; ++r) {
-            p.target[r] += skip * (best[r] - result.achieved[r]);
-        }
-        for (std::size_t i = 0; i < p.count; ++i) {
-            p.center[i] += skip * (result.x[i] - previous.x[i]);
-        }
-        last = wrench_of(job, p.center);
-    }
-    if (!result.converged) job.stopped_early = true;
-    solution.x = result.x;
-    solution.set = result.set;
-    return result.achieved;
+    p = make_closest(job, bounds);
+    p.first = 3 - first;
+    p.last = p.first + 3;
+    p.hold_others = true;
+    run(job, p, result);
+    take(result, p.count, solution);
+    return wrench_of(job, solution.x);
 }
 
 // The largest common share of the request, after setting aside the part of it that this
 // layout could not produce at any thrust.
 Vec6 closest_in_proportion(Job& job, const Bounds& bounds, Solution& solution) {
     const Layout& layout = job.layout;
-    LeastSquaresResult result;
 
     // Where to start from: zero, unless some thrusters cannot be off right now.
-    LeastSquares p = make_problem(job, bounds);
-    p.center = bounds.lower;
+    ClosestProblem p = make_closest(job, bounds);
+    ClosestResult result;
     bool idle_is_zero = true;
     for (std::size_t i = 0; i < p.count; ++i) {
         idle_is_zero = idle_is_zero && bounds.lower[i] <= 0;
     }
     Vec6 start{};
-    result.x = bounds.lower;
-    if (!idle_is_zero) start = closest_point(job, p, result);
-    solution.x = result.x;
+    result.x = p.lower;
+    if (!idle_is_zero) {
+        p.target = {};
+        run(job, p, result);
+    }
+    take(result, p.count, solution);
+    if (!idle_is_zero) start = wrench_of(job, solution.x);
 
     Vec6 change{};
     for (std::size_t r = 0; r < 6; ++r) change[r] = job.wanted[r] - start[r];
@@ -346,10 +263,15 @@ Vec6 closest_in_proportion(Job& job, const Bounds& bounds, Solution& solution) {
             const double slack = 1e-9 * (bounds.upper[i] - bounds.lower[i]);
             p.lower[i] = result.x[i] > bounds.lower[i] + slack ? -infinity : 0;
             p.upper[i] = result.x[i] < bounds.upper[i] - slack ? infinity : 0;
-            p.center[i] = 0;
         }
-        change = closest_point(job, p, result);
-        for (double& c : change) c *= size;
+        result.x = {};
+        run(job, p, result);
+        change = {};
+        for (std::size_t i = 0; i < p.count; ++i) {
+            for (std::size_t r = 0; r < 6; ++r) {
+                change[r] += p.column[i][r] * result.x[i] * size;
+            }
+        }
         furthest = attainable_scale(layout, room, from, change, &use);
         if (!(furthest > 0)) {
             // It is off by a rounding error, for a ship without a thruster to spare. Then scale
@@ -498,45 +420,88 @@ Miss miss_of(const Job& job, const Values& x) {
     return {std::hypot(force, torque), 0};
 }
 
+// In units of thrust: how far off the request it is, and a little for what it burns to get there.
+double cost_of(const Job& job, const Solution& solution) {
+    const Miss miss = miss_of(job, solution.x);
+    return 3 * miss.first + miss.second + 0.25 * total_thrust(job, solution.x);
+}
+
 bool is_no_worse(const Miss& a, const Miss& b, double tolerance) {
     return a.first <= b.first + tolerance && a.second <= b.second + tolerance;
 }
 
-// Thrusters that cannot run gently must be off or at min_thrust or more. `least` is that
-// minimum and `was_on` whether the thruster is firing already.
-//
-// First switch off as many of the ones below their minimum as the request can do without,
-// the least used first. The ones that are missed are then rounded, to on or off. Thrusters
-// that are already firing are preferred.
-void choose_which_to_fire(Job& job, Bounds bounds, const Values& least,
-                            const std::array<bool, max_thrusters>& was_on, Solution& solution) {
-    const std::size_t count = job.layout.count;
+// Thrusters that cannot run gently must be off or at min_thrust or more.
+struct Minimums {
+    Values least{};
+    std::array<bool, max_thrusters> was_on{};  // firing already
+
+    bool too_low(const Solution& solution, std::size_t i) const {
+        return solution.x[i] > 0 && solution.x[i] < least[i] * (1 - 1e-12);
+    }
+};
+
+// The thrusters below their minimum, the least used first. Those that are already firing are
+// preferred.
+struct LowOnes {
+    std::array<std::size_t, max_thrusters> order{};
+    std::size_t count = 0;
+};
+LowOnes find_low_ones(const Minimums& m, const Solution& solution, std::size_t count,
+                      const std::array<bool, max_thrusters>& leave_out) {
+    LowOnes low;
+    const auto use = [&](std::size_t i) {
+        return solution.x[i] / m.least[i] + (m.was_on[i] ? 0.5 : 0);
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!m.too_low(solution, i) || leave_out[i]) continue;
+        std::size_t at = low.count++;
+        for (; at > 0 && use(low.order[at - 1]) > use(i) + 1e-9; --at) {
+            low.order[at] = low.order[at - 1];
+        }
+        low.order[at] = i;
+    }
+    return low;
+}
+
+// Rounds the thrusters that are too low, to on or off, and lets the others make up for it. That
+// can push another one below its minimum, so repeat; every round settles at least one. With
+// `fewer`, half of them go off first, so that the others may have enough to do.
+void round_low_ones(Job& job, Bounds bounds, const Minimums& m, bool fewer, Solution& solution) {
+    for (int round = 0; round < 8; ++round) {
+        const LowOnes low = find_low_ones(m, solution, job.layout.count, {});
+        if (low.count == 0) return;
+        for (std::size_t k = 0; k < low.count; ++k) {
+            const std::size_t i = low.order[k];
+            if (fewer && low.count > 1) {
+                if (k < low.count / 2) bounds.upper[i] = 0;
+            } else if (solution.x[i] >= (m.was_on[i] ? 0.35 : 0.65) * m.least[i]) {
+                bounds.lower[i] = m.least[i];
+                bounds.upper[i] = larger(bounds.upper[i], m.least[i]);
+            } else {
+                bounds.upper[i] = 0;
+            }
+        }
+        if (round == 7) break;
+        solve_within(job, bounds, true, solution);
+    }
+    for (std::size_t i = 0; i < job.layout.count; ++i) {
+        if (m.too_low(solution, i)) solution.x[i] = bounds.lower[i];
+    }
+}
+
+// First switches off as many of the thrusters below their minimum as the request can do without.
+// The ones that are missed are then rounded.
+void choose_which_to_fire(Job& job, Bounds bounds, const Minimums& m, Solution& solution) {
     const Miss before = miss_of(job, solution.x);
     const double tolerance = 1e-7 * total_thrust(job, solution.x);
-
-    const auto too_low = [&](std::size_t i) {
-        return solution.x[i] > 0 && solution.x[i] < least[i] * (1 - 1e-12);
-    };
     std::array<bool, max_thrusters> needed{};
-    std::array<std::size_t, max_thrusters> order{};
     std::size_t batch = max_thrusters;
     for (int attempt = 0; attempt < 48; ++attempt) {
-        // Sorted by how close they are to their minimum.
-        std::size_t low = 0;
-        const auto use = [&](std::size_t i) {
-            return solution.x[i] / least[i] + (was_on[i] ? 0.5 : 0);
-        };
-        for (std::size_t i = 0; i < count; ++i) {
-            if (!too_low(i) || needed[i]) continue;
-            std::size_t at = low++;
-            for (; at > 0 && use(order[at - 1]) > use(i) + 1e-9; --at) order[at] = order[at - 1];
-            order[at] = i;
-        }
-        if (low == 0) break;
-
-        batch = batch < low ? batch : low;
+        const LowOnes low = find_low_ones(m, solution, job.layout.count, needed);
+        if (low.count == 0) break;
+        batch = batch < low.count ? batch : low.count;
         Bounds trial = bounds;
-        for (std::size_t k = 0; k < batch; ++k) trial.upper[order[k]] = 0;
+        for (std::size_t k = 0; k < batch; ++k) trial.upper[low.order[k]] = 0;
         Solution without = solution;
         solve_within(job, trial, true, without);
         if (is_no_worse(miss_of(job, without.x), before, tolerance)) {
@@ -545,48 +510,34 @@ void choose_which_to_fire(Job& job, Bounds bounds, const Values& least,
         } else if (batch > 1) {
             batch /= 2;
         } else {
-            needed[order[0]] = true;
+            needed[low.order[0]] = true;
         }
     }
 
-    // Round what is left, and let the others make up for it. That can push another thruster
-    // below its minimum, so repeat; every round settles at least one.
-    for (int round = 0; round < 8; ++round) {
-        bool rounded = false;
-        for (std::size_t i = 0; i < count; ++i) {
-            if (!too_low(i)) continue;
-            rounded = true;
-            if (solution.x[i] >= (was_on[i] ? 0.35 : 0.65) * least[i]) {
-                bounds.lower[i] = least[i];
-                bounds.upper[i] = larger(bounds.upper[i], least[i]);
-            } else {
-                bounds.upper[i] = 0;
-            }
-        }
-        if (!rounded) return;
-        if (round == 7) break;
-        solve_within(job, bounds, true, solution);
-    }
-    for (std::size_t i = 0; i < count; ++i) {
-        if (too_low(i)) solution.x[i] = bounds.lower[i];
-    }
+    const std::size_t left = find_low_ones(m, solution, job.layout.count, {}).count;
+    if (left == 0) return;
+    Solution fewer = solution;
+    round_low_ones(job, bounds, m, false, solution);
+    if (left == 1) return;
+    round_low_ones(job, bounds, m, true, fewer);
+    if (cost_of(job, fewer) < cost_of(job, solution)) solution = fewer;
 }
 
 // Keeps to the thrusters that fired last tick unless changing is clearly better. Otherwise
 // two choices that are about equally good would take turns.
-void respect_minimum_thrust(Job& job, const Bounds& bounds, const Values& least,
-                            const std::array<bool, max_thrusters>& was_on, Solution& solution) {
-    choose_which_to_fire(job, bounds, least, was_on, solution);
+void respect_minimum_thrust(Job& job, const Bounds& bounds, const Minimums& m,
+                            Solution& solution) {
+    choose_which_to_fire(job, bounds, m, solution);
 
     Bounds same = bounds;
     double largest_change = 0;
     for (std::size_t i = 0; i < job.layout.count; ++i) {
-        if (least[i] <= 0) continue;
-        if ((solution.x[i] > 0) != was_on[i]) {
-            largest_change = larger(largest_change, least[i] * job.weight[i]);
+        if (m.least[i] <= 0) continue;
+        if ((solution.x[i] > 0) != m.was_on[i]) {
+            largest_change = larger(largest_change, m.least[i] * job.weight[i]);
         }
-        if (was_on[i]) {
-            same.lower[i] = larger(same.lower[i], least[i]);
+        if (m.was_on[i]) {
+            same.lower[i] = larger(same.lower[i], m.least[i]);
         } else {
             same.upper[i] = 0;
         }
@@ -595,12 +546,7 @@ void respect_minimum_thrust(Job& job, const Bounds& bounds, const Values& least,
     Solution kept = solution;
     solve_within(job, same, true, kept);
 
-    // Both in units of thrust: how far off the request it is, and what it burns to get there.
-    const auto cost = [&](const Solution& s) {
-        const Miss miss = miss_of(job, s.x);
-        return miss.first + miss.second + 0.25 * total_thrust(job, s.x);
-    };
-    if (cost(kept) <= cost(solution) + 0.3 * largest_change) solution = kept;
+    if (cost_of(job, kept) <= cost_of(job, solution) + 0.3 * largest_change) solution = kept;
 }
 
 // ---- On/off thrusters ---------------------------------------------------------------------
@@ -608,9 +554,22 @@ void respect_minimum_thrust(Job& job, const Bounds& bounds, const Values& least,
 struct Pulses {
     std::array<bool, max_thrusters> on_off{};  // which thrusters this is about
     std::array<bool, max_thrusters> fires{};   // this tick
-    // What each one owes, in ticks of its full thrust.
+    // What each one owes, in ticks of its full thrust. The others may owe something too, from
+    // steadying the pulses.
     std::array<double, max_thrusters> owed{};
 };
+
+// What all of one kind owe together.
+Vec6 total_owed(const Job& job, const Pulses& pulses, bool on_off) {
+    Vec6 sum{};
+    for (std::size_t i = 0; i < job.layout.count; ++i) {
+        if (pulses.on_off[i] != on_off) continue;
+        for (std::size_t r = 0; r < 6; ++r) {
+            sum[r] += job.layout.column[i][r] * job.layout.cap[i] * pulses.owed[i];
+        }
+    }
+    return sum;
+}
 
 // If the other thrusters can do it alone, on/off thrusters stay off: no need for pulses.
 void spare_on_off(Job& job, const Pulses& pulses, bool guess_set, const Solution& last,
@@ -633,8 +592,10 @@ void spare_on_off(Job& job, const Pulses& pulses, bool guess_set, const Solution
 // worth a pulse. Which ones fire together is chosen so that the debts still open cancel out as
 // far as possible: pairs pulse as pairs, and a force does not come with a stray torque.
 //
-// Debts do not grow beyond one pulse, and a thruster that is no longer needed drops its debt.
-void choose_pulses(const Job& job, const Solution& average, Pulses& pulses) {
+// No debt grows beyond one pulse, and a thruster that is no longer needed drops its debt.
+// `others` is what the thrusters that are not on/off owe.
+void choose_pulses(const Job& job, const Solution& average, const Vec6& others,
+                   Pulses& pulses) {
     // How much an even debt for each thruster counts against an even one for the ship.
     constexpr double fairness = 0.3;
     // A stray torque does more harm than a force that comes a little late.
@@ -647,7 +608,7 @@ void choose_pulses(const Job& job, const Solution& average, Pulses& pulses) {
     const std::size_t count = job.layout.count;
     std::array<bool, max_thrusters> open{};  // a choice
     std::array<double, max_thrusters> size{};
-    Vec6 debt{};
+    Vec6 debt = others;
     for (std::size_t i = 0; i < count; ++i) {
         if (!pulses.on_off[i]) continue;
         const double share = job.weight[i] > 0 ? average.x[i] / job.weight[i] : 0;
@@ -669,7 +630,8 @@ void choose_pulses(const Job& job, const Solution& average, Pulses& pulses) {
     const auto gain = [&](std::size_t i) {
         if (!open[i]) return -infinity;
         const double cap = job.layout.cap[i], change = pulses.fires[i] ? 1 : -1;
-        if (change < 0 && pulses.owed[i] <= 0) return -infinity;
+        // Neither ahead nor behind by more than one pulse.
+        if (change < 0 ? pulses.owed[i] <= 0 : pulses.owed[i] > 0) return -infinity;
         return -2 * product(debt, job.layout.column[i]) * cap * change - size[i] * cap * cap -
                fairness * cap * cap * (2 * pulses.owed[i] * change + 1);
     };
@@ -723,12 +685,12 @@ void choose_pulses(const Job& job, const Solution& average, Pulses& pulses) {
     }
 }
 
-// The other thrusters take out the torque by which this tick's pulses miss the average, if they
-// can do so without adding any force.
-void steady_the_pulses(Job& job, const Pulses& pulses, const Values& least, Bounds bounds,
-                       Solution& solution) {
-    Vec6 target = wrench_of(job, solution.x);
-    bool any_other = false;
+// The other thrusters take out the torque that the pulses still owe, if they can do so without
+// adding any force. Whatever that makes them owe in turn, they remember.
+void steady_the_pulses(Job& job, const Values& least, Bounds bounds, Vec6 others,
+                       Pulses& pulses, Solution& solution) {
+    const Solution average = solution;
+    bool any_other = false, any_open = false;
     for (std::size_t i = 0; i < job.layout.count; ++i) {
         if (!pulses.on_off[i]) {
             // Whatever has been decided about firing stays.
@@ -738,15 +700,33 @@ void steady_the_pulses(Job& job, const Pulses& pulses, const Values& least, Boun
             any_other = any_other || bounds.upper[i] > bounds.lower[i];
             continue;
         }
+        any_open = any_open || solution.x[i] > 1e-9 * job.weight[i];
         const double x = pulses.fires[i] ? job.weight[i] : 0;
-        for (std::size_t r = force_rows; r < force_rows + 3; ++r) {
-            target[r] += job.column[i][r] * (x - solution.x[i]);
-        }
         solution.x[i] = bounds.lower[i] = bounds.upper[i] = x;
     }
-    if (!any_other) return;
-    Solution steadied;
-    if (least_effort(job, bounds, target, false, steadied, 4)) solution = steadied;
+    if (any_other && any_open) {
+        Vec6 target = wrench_of(job, solution.x);
+        const Vec6 owed = total_owed(job, pulses, true);
+        for (std::size_t r = 0; r < 6; ++r) target[r] += others[r];
+        for (std::size_t r = torque_rows; r < torque_rows + 3; ++r) target[r] += owed[r];
+        Solution steadied;
+        if (least_effort(job, bounds, target, false, steadied, 4)) solution = steadied;
+    }
+
+    // Only the sum matters, so the debt is shared out in the way that makes it smallest.
+    Mat6 gram{};
+    for (std::size_t i = 0; i < job.layout.count; ++i) {
+        if (pulses.on_off[i]) continue;
+        for (std::size_t r = 0; r < 6; ++r) {
+            others[r] += job.column[i][r] * (average.x[i] - solution.x[i]);
+            for (std::size_t c = 0; c < 6; ++c) gram[r][c] += job.column[i][r] * job.column[i][c];
+        }
+    }
+    const Vec6 shares = solve_symmetric(gram, others);
+    for (std::size_t i = 0; i < job.layout.count; ++i) {
+        if (pulses.on_off[i]) continue;
+        pulses.owed[i] = any_open ? clamp_to(dot6(job.layout.column[i], shares), -1, 1) : 0;
+    }
 }
 
 }  // namespace
@@ -774,6 +754,7 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
     out.thrusters.resize(ship.thrusters.size());
     if (!is_finite(dt) || dt <= 0 || !is_finite(desired) || !validate(ship).ok()) {
         out.status = Status::InvalidInput;
+        out.memory.thrust = {};
         return out;
     }
 
@@ -788,6 +769,9 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
         const Thruster& t = ship.thrusters[i];
         if (remembered) steering.gimbal[i] = usable_gimbal(t, memory.gimbal[i]);
         if (t.availability == Availability::Disabled || t.max_thrust <= 0) continue;
+        const double owed = remembered ? memory.pulse_remainder[i] / (t.max_thrust * dt) : 0;
+        // More than one pulse if the last tick was a longer one, but do not go on about it.
+        pulses.owed[i] = is_finite(owed) ? clamp_to(owed, -4, 4) : 0;
         steering.usable[i] = true;
         any_moves = any_moves || can_swivel(t);
         if (t.availability == Availability::StuckOn) {
@@ -795,9 +779,6 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
         } else if (t.throttling == Throttling::OnOff) {
             steering.highest[i] = t.max_thrust;
             pulses.on_off[i] = any_on_off = true;
-            const double owed = remembered ? memory.pulse_remainder[i] / (t.max_thrust * dt) : 0;
-            // More than one pulse if the last tick was a longer one, but do not go on about it.
-            pulses.owed[i] = is_finite(owed) ? clamp_to(owed, -4, 4) : 0;
         } else {
             double last = remembered ? memory.thrust[i] : 0;
             last = is_finite(last) ? clamp_to(last, 0, t.max_thrust) : 0;
@@ -844,7 +825,8 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
     job.lost = remove_dropped(job.layout, job.reachable);
     const double force_scale = job.layout.force_scale;
     Bounds bounds;
-    Values minimum{};
+    Minimums minimums;
+    minimums.was_on = steering.was_on;
     for (std::size_t i = 0; i < count; ++i) {
         job.weight[i] = std::sqrt(job.layout.cap[i]);
         for (std::size_t r = 0; r < 6; ++r) {
@@ -859,19 +841,20 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
         const double unit = force_scale * job.weight[i];
         bounds.lower[i] = lowest[i] / unit;
         bounds.upper[i] = highest[i] / unit;
-        minimum[i] = steering.minimum[i] / unit;
+        minimums.least[i] = steering.minimum[i] / unit;
     }
 
     Solution solution;
     if (remembered) solution.set = memory.bound;
     if (any_on_off) spare_on_off(job, pulses, remembered, solution, bounds);
     solve_within(job, bounds, remembered, solution);
-    if (any_minimum) respect_minimum_thrust(job, bounds, minimum, steering.was_on, solution);
+    if (any_minimum) respect_minimum_thrust(job, bounds, minimums, solution);
     const WorkingSet working_set = solution.set;
     const Values average = solution.x;
     if (any_on_off) {
-        choose_pulses(job, solution, pulses);
-        steady_the_pulses(job, pulses, minimum, bounds, solution);
+        const Vec6 others = total_owed(job, pulses, false);
+        choose_pulses(job, solution, others, pulses);
+        steady_the_pulses(job, minimums.least, bounds, others, pulses, solution);
     }
 
     // Back to newtons. Whatever happened above, the caps hold from here on.
@@ -921,7 +904,7 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
         out.memory.gimbal[i] = o.gimbal;
         out.memory.bound[i] = working_set[i];
         out.memory.pulse_remainder[i] =
-            pulses.on_off[i] ? pulses.owed[i] * t.max_thrust * dt : 0;
+            any_on_off ? pulses.owed[i] * t.max_thrust * dt : 0;
     }
     for (std::size_t i = count; i < max_thrusters; ++i) {
         out.memory.thrust[i] = 0;
@@ -935,11 +918,12 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
     // How did it go? Noise in the dropped directions is not held against the ship.
     Vec6 error = job.layout.to_scaled(expected);
     for (std::size_t r = 0; r < 6; ++r) error[r] = job.wanted[r] - error[r];
+    const double true_error = std::sqrt(dot6(error, error));
     remove_dropped(job.layout, error);
     const double force_size = half_length(job.wanted, force_rows);
     const double torque_size = half_length(job.wanted, torque_rows);
     const double all = std::hypot(force_size, torque_size);
-    const bool nothing_lost = job.lost <= 1e-6 * all;
+    const bool nothing_lost = smaller(job.lost, true_error) <= 1e-6 * all;
     const bool force_ok = nothing_lost && half_length(error, force_rows) <=
                                               1e-6 * force_size + 1e-8 * gross;
     const bool torque_ok = nothing_lost && half_length(error, torque_rows) <=

@@ -64,6 +64,35 @@ TEST_CASE("travel: priority decides how much is kept back for turning, not wheth
     CHECK(lost(run) == 0);
 }
 
+TEST_CASE("travel: does not count on an engine to brake more gently than it can") {
+    // Only a fraction of the main engine's thrust is of use here: the jets have to balance it.
+    Ship ship = make_tug();
+    ship.thrusters[0].min_thrust = GENERATE(0.02, 0.1, 0.4) * ship.thrusters[0].max_thrust;
+    const double distance = GENERATE(30.0, 300.0);
+    const Vec3 way = normalized(Vec3{0.3, 0.35, -1}) * distance;
+    const Run run =
+        sim::run(ship, {},
+                 always({.attitude = Attitude::hold(),
+                         .translation = Translation::go_to({.target = {.position = way}})}),
+                 tick, 0.5 * distance + 60);
+    CHECK(run.translation.overshoot < 0.1);
+    CHECK(run.translation.settled_at < 0.4 * distance + 40);
+    CHECK(run.last.report.translation.arrived);
+}
+
+TEST_CASE("travel: time_to_go allows for drifting sideways") {
+    const Ship ship = make_tug();
+    const BodyState start{.velocity = {GENERATE(0.0, 2.0, 5.0, 10.0), 0, 0}};
+    const Run run =
+        sim::run(ship, start,
+                 always({.attitude = Attitude::hold(),
+                         .translation = Translation::go_to({.target = {.position = {0, 0, 100}}})}),
+                 tick, 450);
+    const double said = run.samples[0].report.translation.time_to_go;
+    CHECK(said > 0.8 * run.translation.reported_arrival_at);
+    CHECK(said < 1.2 * run.translation.reported_arrival_at);
+}
+
 TEST_CASE("travel: starting off fast and in the wrong direction") {
     const Ship ship = box();
     const Vec3 velocity = GENERATE(Vec3{0, 0, -8}, Vec3{5, 5, 0}, Vec3{0, 0, 9});

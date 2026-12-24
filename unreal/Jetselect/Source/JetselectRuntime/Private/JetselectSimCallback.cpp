@@ -48,13 +48,7 @@ namespace
 	Frame ResolveFrame(const FJetselectTracked& Tracked, double Time)
 	{
 		const std::optional<Target> Found = Resolve(Tracked, Time);
-		if (!Found)
-		{
-			return Frame();
-		}
-		// The centre of mass, because that is the point that does not swing about if the body spins.
-		const jetselect::TargetPoint Center = jetselect::guidance::point_on(Found->body, Found->center_of_mass, Found->center_of_mass);
-		return Frame{Center.position, Center.velocity};
+		return Found ? frame_of(*Found) : Frame();
 	}
 }
 
@@ -76,12 +70,12 @@ void FJetselectSimCallback::OnPreSimulate_Internal()
 	Chaos::FRigidBodyHandle_Internal* Body = Input->bActive ? MovingBody(Input->Proxy) : nullptr;
 	if (Body == nullptr)
 	{
-		Flight.memory = jetselect::Memory{};
+		Flight.forget();
 		return;
 	}
 	if (Input->Proxy != LastProxy || Input->LayoutSerial != LastLayoutSerial)
 	{
-		Flight.memory = jetselect::Memory{};
+		Flight.forget();
 		LastProxy = Input->Proxy;
 		LastLayoutSerial = Input->LayoutSerial;
 	}

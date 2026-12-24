@@ -132,7 +132,9 @@ Vec3 thrust_direction(const Thruster& thruster, Vec3 gimbal) {
 }
 
 bool can_swivel(const Thruster& thruster) {
-    return thruster.gimbal.kind != GimbalKind::Fixed &&
+    const Gimbal& g = thruster.gimbal;
+    const bool any_range = g.kind == GimbalKind::Cone ? g.max_angle > 0 : g.max_angle > g.min_angle;
+    return g.kind != GimbalKind::Fixed && any_range &&
            thruster.availability != Availability::Disabled && thruster.max_thrust > 0;
 }
 

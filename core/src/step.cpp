@@ -12,7 +12,7 @@ StepResult step(const Ship& ship, const BodyState& state, const Command& command
     result.report.translation = wanted.translation;
     if (wanted.status == Status::InvalidInput) {
         result.thrusters.resize(ship.thrusters.size());  // all off
-        result.memory = memory;
+        result.memory = wanted.memory;
         return result;
     }
 

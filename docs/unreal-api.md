@@ -67,7 +67,7 @@ An order stays in force until it is replaced. Attitude and translation are indep
 | `SetPilotInput(Translation, Rotation)` | Fly by hand, sticks from -1 to 1 along the ship's own axes |
 | `SetCommand(Command)`, `GetCommand` | Everything above as one struct, plus raw force and torque, and places that move with the reference frame |
 
-If a target is destroyed, the ship stops turning and holds its velocity.
+If a target is destroyed, the ship stops turning and holds the velocity it has at that moment.
 
 In `SetPilotInput`, positive `Rotation.X` raises the right side, `Rotation.Y` lowers the nose
 and `Rotation.Z` turns the nose right. With `bPilotFlightAssist` the translation stick sets a
@@ -78,7 +78,8 @@ speed. Without it the stick sets a push, and the ship drifts when it is released
 - `GetReport`: status, requested and achieved force and torque, the share delivered, distance,
   angle, speed error, estimated time to go, propellant flow.
 - `GetLayoutReport`: the largest force, torque and acceleration along each axis, and a list of
-  problems in words. It can be slow for ships with many thrusters, see Costs below.
+  problems in words. Only the thrusters that are still on the ship's body count. It can be slow
+  for ships with many thrusters, see Costs below.
 - `GetThrusters`: the thrusters in use.
 - `OnArrived`: once per order, when all its goals are reached.
 - `OnSaturationChanged`: the thrusters have become unable, or able again, to do what is asked.
@@ -94,7 +95,7 @@ speed. Without it the stick sets a push, and the ship drifts when it is released
 | `bConfigureBodyForSpace` | Run `ConfigureBodyForSpace` when play begins. On by default. |
 | `Priority`, `Objective`, `AuthorityMargin` | See `Settings` in [api.md](api.md) |
 | `bTurnToBurn` | The ship may turn by itself to use a stronger engine |
-| `ReferenceFrame` | Velocities are measured relative to this actor |
+| `ReferenceFrame` | Velocities are measured relative to this actor, or its centre of mass if it is simulating. If it is destroyed, they are relative to the world again. |
 | `ExternalAcceleration` | cm/s², what your own gravity does to the ship, to be countered |
 | `MaxTurnRate`, `AngleTolerance`, `PositionTolerance`, `VelocityTolerance` | Limits, and what counts as arrived |
 | `PilotMaxSpeed`, `PilotMaxTurnRate`, `bPilotFlightAssist` | For `SetPilotInput` |
@@ -103,7 +104,8 @@ speed. Without it the stick sets a push, and the ship drifts when it is released
 - `ConfigureBodyForSpace` changes the engine defaults that break spaceflight: it turns off
   damping, gravity, sleeping and inertia conditioning, turns on gyroscopic torque, and raises
   the spin limit to at least 3600 degrees per second.
-- `CheckSetup` returns everything that looks wrong, in words. It also runs by itself one second
+- `CheckSetup` returns everything that looks wrong with the ship and its present order, in
+  words. It also runs by itself, one second
   after play begins, and writes what it finds to the log under `LogJetselect`.
 - `SetPhysicsBody` picks the body, if it is not the actor's own root.
 - `RefreshThrusters` reads the thrusters again after one has been moved.
@@ -151,15 +153,20 @@ axis, with warnings in yellow.
 - **Two flight computers on one body**, for example after welding two ships together, would
   fight. Clear `bThrustersEnabled` on one of them.
 - **Thrusters.** At most 128 per ship. Raise `JETSELECT_MAX_THRUSTERS` in
-  `JetselectCore.Build.cs` for more. Extra ones are ignored, and `CheckSetup` says so.
+  `JetselectCore.Build.cs` for more. Extra ones are ignored everywhere until one of the others leaves
+  the ship, and `CheckSetup` says so.
 
 ## Costs
 
 - **Every physics step**, on the physics thread: one call of `jetselect::step`. See the table in
-  [api.md](api.md#costs). Up to about 50 thrusters it is a fraction of a millisecond in the
-  median. With over a hundred, and with `bTurnToBurn` on, it is 2 to 4 ms, and at worst 10.
-- **`GetLayoutReport`**, on the game thread: about 1 ms at 25 thrusters, 5 to 12 ms at 64 and 20 to
-  70 ms at 128. Call it at a moment when a hitch does not matter. It only runs by itself if
+  [api.md](api.md#costs). Up to 25 thrusters it is well under a millisecond in the median, and
+  about one at 50. With over a hundred, and with `bTurnToBurn` on, it is 2 to 4 ms, and at
+  worst 10.
+  `MinThrust` and many swivelling thrusters cost far more, up to tens of milliseconds at worst
+  with a hundred of them.
+- **`GetLayoutReport`**, on the game thread: about 1 ms at 25 thrusters, 5 to 16 ms at 64 and 20 to
+  100 ms at 128. Call it at a moment when a hitch does not matter. The answer is kept until the ship
+  changes, but with `bFollowMotion` thrusters that is all the time. It only runs by itself if
   something is bound to `OnLayoutIssue`, or while you have a ship selected in the editor.
 - **Memory**: a few hundred kB for each ship.
 

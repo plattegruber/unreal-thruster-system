@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 
+#include "../examples/example_ship.h"
 #include "control_ships.h"
 
 using namespace jetselect;
@@ -125,6 +126,47 @@ TEST_CASE("turn: from a tumble") {
         CHECK(run.attitude.settled_at < 30);
         CHECK(late_angle(run) < 1e-6);
         CHECK(lost(run) == 0);
+    }
+}
+
+TEST_CASE("turn: a tumble does not feed on the thrust meant to stop it") {
+    // These once went on tumbling at full thrust for many minutes.
+    struct Tumble {
+        Quat start, goal;
+        Vec3 rate;
+    };
+    const Tumble tumble = GENERATE(
+        Tumble{{0.399055, -0.573221, 0.436971, 0.566771},
+               {0.003836, 0.403996, -0.819242, -0.406958},
+               {-0.942086, -0.906552, -1.513485}},
+        Tumble{{0.908976, -0.387276, 0.099802, 0.117560},
+               {0.155603, 0.611121, 0.625889, 0.458892},
+               {0.516885, 0.339208, -0.785982}});
+    Ship ship = make_tug();
+    const auto fly = [&](const Attitude& goal) {
+        return turn(ship, goal, tick, 100,
+                    {.orientation = tumble.start, .angular_velocity = tumble.rate});
+    };
+    const double speed = length(tumble.rate);
+    SECTION("orientation") {
+        const Run run = fly(Attitude::orientation({.orientation = tumble.goal}));
+        CHECK(run.attitude.settled_at < 80);
+        CHECK(run.last.report.attitude.arrived);
+    }
+    SECTION("point, with a lopsided inertia") {
+        ship.body.inertia = Mat3::symmetric(8e4, 3e4, 1e5, 8e3, -6e3, 9e3);
+        const Run run = fly(Attitude::point(
+            {.body_axis = {0, 0, 1}, .toward = rotate(tumble.goal, {0, 0, 1})}));
+        CHECK(run.attitude.settled_at < 80);
+        CHECK(run.last.report.attitude.arrived);
+    }
+    SECTION("the energy goes down all the while") {
+        const Run run = fly(Attitude::orientation({.orientation = tumble.goal}));
+        for (const Sample& s : run.samples) {
+            if (s.time < 20) continue;
+            CHECK(length(s.state.angular_velocity) < 0.8 * speed);
+            break;
+        }
     }
 }
 
@@ -262,6 +304,31 @@ TEST_CASE("turn: jets that cannot be throttled down all the way") {
     // 0.04 degrees for a tenth, and 0.18 for a half.
     CHECK(late_angle(run) < 0.6_deg * least);
     CHECK(lost(run) == 0);
+}
+
+TEST_CASE("turn: jets with a minimum are quiet once there") {
+    Ship ship = make_tug();
+    const double least = GENERATE(0.2, 0.5);
+    for (std::size_t i = 1; i < ship.thrusters.size(); ++i) {
+        ship.thrusters[i].max_thrust = 2000;
+        ship.thrusters[i].min_thrust = least * 2000;
+    }
+    const Command command{
+        .attitude = Attitude::orientation({.orientation = Quat::from_axis_angle({3, 3, 1}, 2)}),
+        .translation = Translation::go_to({.target = {.position = {3, 7, -5}}})};
+    const Run run = sim::run(ship, {}, always(command), tick, 100);
+    CHECK(run.attitude.settled_at < 30);
+    CHECK(run.translation.settled_at < 30);
+    double used = 0, cancelled = 0;  // m/s, over the last minute
+    for (const Sample& s : run.samples) {
+        if (s.time < 40) continue;
+        used += s.total_thrust * tick / ship.body.mass;
+        cancelled += length(s.report.achieved.force) + length(s.report.achieved.torque) <= 1e-6
+                         ? s.total_thrust * tick / ship.body.mass
+                         : 0;
+    }
+    CHECK(used < 0.3);  // the trip takes about 8 m/s
+    CHECK(cancelled < 1e-3);
 }
 
 TEST_CASE("turn: jets lost on the way") {
