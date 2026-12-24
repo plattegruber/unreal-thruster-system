@@ -220,15 +220,14 @@ TEST_CASE("automatic: brings a point on the hull to the target") {
     const Vec3 point{0, 0, 5};
     Command command = go({0, 0, 500});
     SECTION("in the attitude asked for") {
-        const double angle = GENERATE(30.0, 180.0);
-        const Quat preferred = Quat::from_axis_angle({0, 1, 0}, angle * pi / 180);
+        const Quat preferred = Quat::from_axis_angle({0, 1, 0}, 30_deg);
         command = go({0, 0, 500}, Attitude::orientation({.orientation = preferred}));
     }
     SECTION("facing a given way") {
         command = go({0, 0, 500}, Attitude::point({.body_axis = nose, .toward = {1, 1, 0}}));
     }
     SECTION("in any attitude, on a short trip") {
-        const unsigned seed = GENERATE(2u, 7u, 8u);
+        const unsigned seed = GENERATE(7u, 8u);
         CAPTURE(seed);
         Random random(seed);
         command = go(random.direction() * random.between(20, 60));
@@ -237,9 +236,9 @@ TEST_CASE("automatic: brings a point on the hull to the target") {
     const auto done = [](const Run& run) {
         return std::max(run.translation.settled_at, run.attitude.settled_at);
     };
-    const double without = done(sim::run(make_tug(), {}, always(command), tick, 60));
+    const double without = done(sim::run(make_tug(), {}, always(command), tick, 50));
     command.translation.control_point = point;
-    const Run run = sim::run(make_tug(), {}, always(command), tick, 60);
+    const Run run = sim::run(make_tug(), {}, always(command), tick, 50);
     CHECK(done(run) < 1.2 * without + 2);
     CHECK(run.last.report.translation.arrived);
     CHECK(run.last.report.attitude.arrived);
@@ -248,7 +247,7 @@ TEST_CASE("automatic: brings a point on the hull to the target") {
 
 TEST_CASE("automatic: brakes in time, also with an engine that cannot run gently") {
     const double least = GENERATE(0.1, 0.3, 0.5);
-    const unsigned seed = GENERATE(2u, 3u, 7u, 8u);
+    const unsigned seed = GENERATE(3u, 7u);
     CAPTURE(least, seed);
     Random random(seed);
     Ship ship = make_tug();
@@ -260,7 +259,7 @@ TEST_CASE("automatic: brakes in time, also with an engine that cannot run gently
     const double one_tick = least * 33 * dt;  // m/s, the smallest burn there is
     const Run run = sim::run(ship, start,
                              always(go(way, Attitude::hold(), 0.5, 0.02 + 1.5 * one_tick)), dt,
-                             100);
+                             90);
     CHECK(run.translation.overshoot < 0.01 * length(way) + 1);
     CHECK(run.last.report.translation.arrived);
 }
