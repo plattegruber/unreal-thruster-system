@@ -283,35 +283,36 @@ threads several megabytes on Windows and Linux.
 
 Microseconds for one call of `step`, on one core of a shared cloud machine (Xeon, 2.3 GHz), GCC
 13 at `-O3`. Each line is a minute of flying: a trip of a kilometre with a turn, 60 ticks a second.
+The machine is a noisy one: the same run can take half as long again a minute later.
 
 | Thrusters | | Median | 99 % below | Worst |
 |---|---|---|---|---|
-| 25 | `go_to` and a turn | 59 | 135 | 313 |
-| 25 | with `Attitude::automatic` | 202 | 379 | 476 |
-| 25 | the same with a gimbaled engine | 464 | 896 | 1325 |
-| 25 | the same with on/off jets | 313 | 637 | 922 |
-| 25 | the same with jets that have a `min_thrust` of 30 % | 565 | 1395 | 2440 |
-| 49 | `go_to` and a turn | 178 | 392 | 605 |
-| 49 | with `Attitude::automatic` | 670 | 1395 | 3505 |
-| 49 | the same with a gimbaled engine | 1389 | 2614 | 5338 |
-| 49 | the same with on/off jets | 1042 | 2034 | 2413 |
-| 49 | the same with jets that have a `min_thrust` of 30 % | 1341 | 3150 | 5541 |
-| 121 | `go_to` and a turn | 640 | 924 | 1684 |
-| 121 | with `Attitude::automatic` | 1422 | 3416 | 4892 |
-| 121 | the same with a gimbaled engine | 3938 | 7644 | 11271 |
-| 121 | the same with on/off jets | 2320 | 5277 | 6532 |
-| 121 | the same with jets that have a `min_thrust` of 30 % | 4877 | 14968 | 19010 |
+| 25 | `go_to` and a turn | 122 | 241 | 495 |
+| 25 | with `Attitude::automatic` | 298 | 684 | 964 |
+| 25 | the same with a gimbaled engine | 546 | 1195 | 1841 |
+| 25 | the same with on/off jets | 344 | 657 | 1107 |
+| 25 | the same with jets that have a `min_thrust` of 30 % | 510 | 1370 | 3508 |
+| 49 | `go_to` and a turn | 181 | 317 | 380 |
+| 49 | with `Attitude::automatic` | 579 | 1219 | 2602 |
+| 49 | the same with a gimbaled engine | 1383 | 2834 | 3750 |
+| 49 | the same with on/off jets | 925 | 2117 | 3906 |
+| 49 | the same with jets that have a `min_thrust` of 30 % | 2069 | 4722 | 6686 |
+| 121 | `go_to` and a turn | 745 | 1493 | 1708 |
+| 121 | with `Attitude::automatic` | 1589 | 5756 | 6398 |
+| 121 | the same with a gimbaled engine | 3252 | 5945 | 9430 |
+| 121 | the same with on/off jets | 2820 | 6079 | 7066 |
+| 121 | the same with jets that have a `min_thrust` of 30 % | 5746 | 13559 | 19924 |
 
 The other calls, median for random ships: symmetric ones first, then ones with thrusters
 scattered all over.
 
 | Thrusters | `allocate` | `allocate`, asking too much | `analyze` |
 |---|---|---|---|
-| 8 | 13, 27 | 16, 28 | 91, 116 |
-| 16 | 20, 6 | 37, 59 | 374, 781 |
-| 32 | 8, 6 | 87, 93 | 1239, 2530 |
-| 64 | 11, 13 | 185, 242 | 4711, 17386 |
-| 128 | 21, 23 | 460, 563 | 27101, 91870 |
+| 8 | 14, 32 | 17, 33 | 110, 162 |
+| 16 | 26, 14 | 44, 71 | 425, 989 |
+| 32 | 14, 19 | 119, 141 | 1766, 4162 |
+| 64 | 23, 28 | 263, 295 | 7707, 20412 |
+| 128 | 42, 44 | 606, 588 | 38513, 84449 |
 
 **Special thrusters cost far more.** With `min_thrust`, `allocate` has to try out which thrusters
 to fire, and movable nozzles have to be aimed. The same ships again, with a `min_thrust` of
@@ -320,11 +321,11 @@ Each cell is the median and then the time that 99 % stay below.
 
 | Thrusters | All `min_thrust`, symmetric | All `min_thrust`, scattered | Mixture, symmetric | Mixture, scattered |
 |---|---|---|---|---|
-| 8 | 79, 288 | 213, 692 | 505, 1228 | 585, 1995 |
-| 16 | 243, 968 | 357, 1096 | 319, 1856 | 161, 2212 |
-| 32 | 357, 1582 | 279, 1381 | 194, 1977 | 144, 2521 |
-| 64 | 369, 3737 | 270, 3403 | 234, 939 | 274, 481 |
-| 128 | 488, 6155 | 148, 6140 | 459, 737 | 470, 889 |
+| 8 | 87, 270 | 248, 681 | 548, 1432 | 678, 2145 |
+| 16 | 285, 991 | 373, 1210 | 368, 1940 | 198, 2416 |
+| 32 | 452, 2089 | 387, 1969 | 252, 2993 | 228, 3061 |
+| 64 | 510, 3882 | 333, 3680 | 358, 1132 | 367, 495 |
+| 128 | 672, 6966 | 188, 6655 | 617, 898 | 566, 791 |
 
 A single tick can take much longer. In 8,376 calls for random ships of all kinds, with requests
 that jump about, the worst took 8 ms up to 32 thrusters, 14 to 21 ms up to 64 and 20 to 38 ms at
