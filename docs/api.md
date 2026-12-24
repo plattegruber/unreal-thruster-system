@@ -72,6 +72,10 @@ A `Command` is one rotation goal and one translation goal.
 `go_to` decides when to brake and reports `arrived`, so nobody has to say "stop now".
 `control_point` applies a translation goal to a spot on the hull, such as a docking port.
 
+A target with a velocity is a moving target, so move its position along with it every tick. To
+fly through a point that stands still, set `pass_through` in the `GoToGoal`: the velocity is then
+the one to have at the point.
+
 ## Running it (`step.h`)
 
 ```cpp
@@ -108,27 +112,46 @@ mix of force and torque. The two estimates give the time for a turn or a velocit
 - `point_on(body, local_point)`: a point fixed to another moving, spinning body
 - `point_at(self, axis, place)`: aim at a place
 - `hold_station(other, offset)`: keep formation, turning with the other body
-- `follow(route, progress, memory)`: visit waypoints in order
+- `follow(route, progress, memory)`: visit waypoints in order. One with a velocity is passed
+  through, one without is a stop, and the last one is matched like any target of `go_to`.
 
 They assume straight-line motion, which holds for trips that are short compared with the
 orbital period. Orbital transfers belong to the world simulator.
 
 ## Guarantees
 
-All of these are tested, on thousands of random ships where that makes sense.
+Tested, on thousands of random ships where that makes sense, with GCC, Clang, AppleClang and MSVC:
 
 - Thrust is always within `[0, max_thrust]`, even if the solver stops early.
 - Bad input switches every thruster off and reports `InvalidInput`.
-- Results depend only on the arguments; the same binary gives the same bits.
-- No exceptions, no RTTI, no memory allocation and no shared state, so the library is safe
-  from any thread.
 - A `Disabled` thruster outputs zero and a `StuckOn` thruster outputs its maximum.
+- An `OnOff` thruster outputs exactly zero or `max_thrust`.
+- Gimbals stay within their range and rate, and forces always use the deflection of this tick.
 - If the request is attainable, `achieved` equals `requested` to within a millionth. With
   on/off thrusters that goes for the average, and movable ones may first have to swing round.
-- Gimbals stay within their range and rate, and forces always use the deflection of this tick.
-- An `OnOff` thruster outputs exactly zero or `max_thrust`.
 - If it is not, `Settings::priority` decides what gives way and the report says by how much.
   A part that no thruster can produce is left out; the rest is still delivered.
+- The library never allocates memory.
+- Flying again from a saved state and `Memory` gives the same bits, on the same binary.
+
+By design, and not something a test can prove: no exceptions, no RTTI, no shared state. That makes
+it safe to call from any thread.
+
+Not promised: identical bits from different compilers or processors.
+
+## Tuning
+
+There is little to tune, and the defaults are meant to be left alone at first.
+
+| If | Then |
+|---|---|
+| The ship overshoots | Check that `body` and the thrusters match what the physics engine uses. If they cannot, lower `authority_margin`. |
+| It brakes too early for your taste | Raise `authority_margin` towards 1, if `body` is accurate |
+| It never says `arrived` | Loosen the tolerances, or make the jets finer: see `min_thrust` and on/off thrusters below |
+| It turns away while accelerating | `Priority::TorqueFirst` |
+| It accelerates too feebly while turning | `Priority::ForceFirst` or `Balanced` |
+| Too much propellant goes to jets working against each other | `Objective::MinimumFuel` |
+| It wobbles around its goal | Give it the state of this tick, not an old one, and use shorter ticks |
 
 ## What to expect from the controller
 
@@ -136,7 +159,8 @@ All of these are tested, on thousands of random ships where that makes sense.
   some braking power in hand: `Settings::authority_margin` is the share to plan with, 0.8 by
   default. There is nothing else to tune.
 - **If the real ship differs** from the one described, it still settles, but may overshoot once
-  the margin is used up. Keep `body` up to date as fuel burns.
+  the margin is used up: at the default, from about 1.25 times the stated mass. Keep `body` up to
+  date as fuel burns.
 - **There is no integrator.** A steady push the library is not told about, such as drag, leaves a
   small constant offset. Gravity that pulls on ship and target alike does not matter.
   `TargetPoint::acceleration` is where to tell it about the rest.
@@ -160,6 +184,12 @@ All of these are tested, on thousands of random ships where that makes sense.
   our tests, and burn a good part of full thrust all the while. A few small fixed jets cure it.
 - **With `Attitude::hold`**, a ship that can push one way but not back may be left with some speed
   that way, from nozzles that push while they swing round.
+- **Passing through a point** always goes through the point, within the position tolerance, if the
+  ship can get there at all. The velocity comes second. If the ship cannot have it without backing
+  up a long way first, it goes through at another one. `arrived` means that it is through; then it
+  carries on at the velocity asked for until it gets another goal. A ship that has to turn a main
+  engine often needs longer to pass at a given velocity than to stop there, because it has to turn
+  round either way.
 - **`time_to_go`** is an estimate, and `infinity` if the ship cannot get there.
 - **If a ship cannot do all of it**, it does the part that it can and reports `Underactuated`.
 
@@ -213,5 +243,41 @@ All of these are tested, on thousands of random ships where that makes sense.
 `JETSELECT_MAX_THRUSTERS` (default 128) fixes the size of every list. Every file in a
 program must agree on it; the CMake cache variable of the same name takes care of that.
 
-At the default capacity `step` needs about 210 KB of stack. Lower the capacity if you call
-it from threads with small stacks.
+At the default capacity `step` needs about 210 KB of stack, more in a build without optimisation.
+Lower the capacity if you call it from threads with small stacks. Unreal 5.9 gives its worker
+threads several megabytes on Windows and Linux.
+
+## Costs
+
+Microseconds for one call of `step`, on one core of a shared cloud machine (Xeon, 2.3 GHz), GCC
+13 at `-O3`. Each line is a minute of flying: a trip of a kilometre with a turn, 60 ticks a second.
+
+| Thrusters | | Median | 99 % below | Worst |
+|---|---|---|---|---|
+| 25 | `go_to` and a turn | 51 | 94 | 171 |
+| 25 | with `Attitude::automatic` | 183 | 344 | 406 |
+| 25 | the same with a gimbaled engine | 430 | 867 | 1444 |
+| 25 | the same with on/off jets | 267 | 450 | 607 |
+| 49 | `go_to` and a turn | 114 | 215 | 1277 |
+| 49 | with `Attitude::automatic` | 421 | 850 | 1215 |
+| 49 | the same with a gimbaled engine | 867 | 1607 | 2293 |
+| 49 | the same with on/off jets | 614 | 987 | 1184 |
+| 121 | `go_to` and a turn | 766 | 1372 | 2276 |
+| 121 | with `Attitude::automatic` | 2020 | 5630 | 6735 |
+| 121 | the same with a gimbaled engine | 3531 | 7271 | 10482 |
+| 121 | the same with on/off jets | 1834 | 4493 | 5273 |
+
+The other calls, median for random ships: symmetric ones first, then ones with thrusters
+scattered all over.
+
+| Thrusters | `allocate` | `allocate`, asking too much | `analyze` |
+|---|---|---|---|
+| 8 | 17, 25 | 26, 32 | 97, 101 |
+| 16 | 17, 4 | 37, 48 | 257, 510 |
+| 32 | 6, 6 | 84, 91 | 1023, 2467 |
+| 64 | 11, 10 | 181, 177 | 5220, 12319 |
+| 128 | 18, 19 | 340, 378 | 22341, 71826 |
+
+`Attitude::automatic` asks many questions about what the ship can do, every tick. If a scene has
+several ships with more than a hundred thrusters each, group small neighbouring jets into one, or
+spread the ships over threads. `jetselect_benchmark` prints these numbers for your machine.

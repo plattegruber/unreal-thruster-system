@@ -155,15 +155,12 @@ axis, with warnings in yellow.
 
 ## Costs
 
-Measured on one core of a shared cloud machine, outside Unreal, with GCC at -O2 and random
-thruster layouts. Take them as orders of magnitude.
+- **Every physics step**, on the physics thread: one call of `jetselect::step`. See the table in
+  [api.md](api.md#costs). Up to about 50 thrusters it is a fraction of a millisecond in the
+  median. With over a hundred, and with `bTurnToBurn` on, it is 2 to 4 ms, and at worst 10.
+- **`GetLayoutReport`**, on the game thread: about 1 ms at 25 thrusters, 5 to 12 ms at 64 and 20 to
+  70 ms at 128. Call it at a moment when a hitch does not matter. It only runs by itself if
+  something is bound to `OnLayoutIssue`, or while you have a ship selected in the editor.
+- **Memory**: a few hundred kB for each ship.
 
-| Thrusters | Working out the thrusts, per physics step | `GetLayoutReport`, when something changed |
-|---|---|---|
-| 24 | 0.03 ms | 1 ms |
-| 64 | 0.02 ms | 35 ms |
-| 128 | 0.05 ms | 180 ms |
-
-`GetLayoutReport` runs on the game thread, so call it at a moment when a hitch does not matter.
-It only runs by itself if something is bound to `OnLayoutIssue`, or while you have a ship
-selected in the editor. Each ship uses a few hundred kB of memory.
+These were measured outside Unreal, on a shared cloud machine.

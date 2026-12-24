@@ -37,7 +37,8 @@ file(GLOB core ${PLUGIN}/JetselectCore/Private/Core/*.cpp)
 add_library(plugin_core STATIC ${core}
   ${PLUGIN}/JetselectRuntime/Private/JetselectFlight.cpp
   ${PLUGIN}/JetselectRuntime/Private/JetselectOrder.cpp)
-set_target_properties(plugin_core PROPERTIES UNITY_BUILD ON)
+set_target_properties(plugin_core PROPERTIES
+  UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0)  # all in one file, as Unreal may do
 target_include_directories(plugin_core PUBLIC ${PLUGIN}/JetselectCore/Public
   ${PLUGIN}/JetselectRuntime/Public ${PLUGIN}/JetselectRuntime/Private ${CMAKE_BINARY_DIR}/stub)
 target_compile_definitions(plugin_core PUBLIC JETSELECT_API=DLLEXPORT JETSELECT_MAX_THRUSTERS=128)

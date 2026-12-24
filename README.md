@@ -15,19 +15,34 @@ memory = result.memory;
 // result.thrusters[i].force: apply it at ship.thrusters[i].position
 ```
 
-A standalone C++20 library with no runtime dependencies, meant to be wrapped as an Unreal
-Engine plugin later. It produces forces only: models, effects and animation are yours.
+A standalone C++20 library with no runtime dependencies, and an Unreal Engine plugin around it. It
+produces forces only: models, effects and animation are yours.
 
 ## Status
 
-Everything declared in the headers is implemented and tested in a simulated ship, turning and
-flying to fixed, moving and spinning targets, with fixed, swivelling and on/off thrusters.
-[What to expect](docs/api.md#what-to-expect-from-the-controller) lists the limits.
+Version 1 candidate. Everything declared in the headers is implemented. It has flown a few
+thousand simulated trips: turning, travelling, docking with a spinning station, following routes,
+with fixed, swivelling and on/off thrusters, on ships from a tonne to 100 km long. The tests run on
+GCC, Clang, AppleClang and MSVC.
 
-## Build
+It has not flown in a real game yet. The Unreal plugin compiles against the source of Unreal Engine
+5.9, but nobody has run it in the editor so far. Its limits are listed under
+[what to expect](docs/api.md#what-to-expect-from-the-controller).
+
+## Use it
+
+- **In Unreal:** `python3 tools/package_unreal.py <YourProject>/Plugins`, then follow
+  [docs/unreal-setup.md](docs/unreal-setup.md). Every run of the CI also has the packaged plugin
+  attached as an artifact.
+- **In a CMake project:** `add_subdirectory` this repository and link `jetselect::jetselect`.
+- **Anywhere else:** compile `core/src/*.cpp` with `core/include` on the include path. Any C++20
+  compiler will do.
+
+## Build and test
 
 ```sh
-cmake -B build && cmake --build build --parallel && ctest --test-dir build
+cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel
+ctest --test-dir build --parallel 4
 ```
 
 The tests download Catch2. Use `-DJETSELECT_BUILD_TESTS=OFF` to build without it.
@@ -35,7 +50,9 @@ The tests download Catch2. Use `-DJETSELECT_BUILD_TESTS=OFF` to build without it
 
 ## Where to look
 
-- [docs/api.md](docs/api.md): the API, its conventions and its guarantees
-- [examples/](examples): six short programs, one per use
-- [docs/unreal-api.md](docs/unreal-api.md): draft of the Unreal plugin's surface
+- [docs/api.md](docs/api.md): the API, its conventions, guarantees, limits and costs
+- [examples/](examples): seven short programs that fly, one per use
+- [docs/unreal-setup.md](docs/unreal-setup.md): install the plugin and fly a first ship
+- [docs/unreal-api.md](docs/unreal-api.md): components, functions and settings of the plugin
+- [tests/test_missions.cpp](tests/test_missions.cpp): whole flights, from docking to a 100 km ship
 - [reports/](reports): the research behind the design

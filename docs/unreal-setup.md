@@ -11,9 +11,11 @@ would be the first. What has been done, without an editor:
 - The code was generated and compiled against the real Unreal Engine 5.9 source, using
   Unreal's own header and build tools and its own compiler flags. This was done with Clang for
   Linux, for the editor and for a Shipping game. All modules compiled without warnings.
-- It was never linked into a working engine, and never compiled with Visual Studio or on a Mac.
+- It was never linked into a working engine. The parts that include Unreal's headers were never
+  compiled with Visual Studio or on a Mac.
 - Unit conversion, reading and pushing a body, and turning orders into goals have automatic
-  tests that run without Unreal, against a stand-in for a Chaos body.
+  tests that run without Unreal, against a stand-in for a Chaos body. In them a ship turns, travels
+  and keeps station with a spinning target. They run with GCC and with Visual Studio's compiler.
 - Timing against the real physics thread, networking, the editor drawing and Blueprint use
   have only been checked by reading the engine's source.
 
@@ -22,7 +24,7 @@ does something odd, the exact message is the most useful thing you can send back
 
 ## Install
 
-You need a project that can compile C++, and Python 3.
+You need a project that can compile C++, and Python 3 for the packaging script.
 
 1. Close the editor.
 2. From this repository, run
@@ -32,6 +34,8 @@ You need a project that can compile C++, and Python 3.
    ```
 
    This writes `<YourProject>/Plugins/Jetselect`, a complete plugin with the library inside.
+   Without Python, download `Jetselect-Unreal-plugin` from the latest run under the repository's
+   Actions tab and unpack it into `<YourProject>/Plugins`.
    Do not copy `unreal/Jetselect` by hand: the library would be missing.
 3. If your project is Blueprint only, add any C++ class once (Tools, New C++ Class), so that
    it gets a build setup.
@@ -121,7 +125,6 @@ For a nozzle that swivels, attach its mesh to the thruster component, and set th
 |---|---|
 | Nothing happens at all | Look for `LogJetselect` in the log. Usually the root does not simulate physics, or Max Thrust is 0. |
 | `GetReport` says Invalid Input | Call `CheckSetup` and print the result. One bad thruster stops the whole ship. |
-| `GetReport` says Not Implemented | The copy of the library in the plugin is too old. Package it again from an up-to-date repository. |
 | The ship spins up instead of steadying | A thruster faces the wrong way. Its X axis is the push, not the flame. Check the arrows, or set `bForwardIsExhaust`. |
 | It turns very slowly, or the status stays at Saturated | The thrusters are too weak for the mass. Check the mass on the body and the table in the viewport. |
 | It drifts sideways while turning | The thrusters cannot make a pure turn. The yellow lines say which way. |
