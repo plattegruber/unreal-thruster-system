@@ -1,49 +1,169 @@
-# Unreal plugin API (draft)
+# Unreal plugin API
 
-Nothing here is built or compiled yet. It records the intended surface so that the core
-API can be judged against it. An early throwaway Unreal project should test the
-assumptions marked **check** before this is treated as settled.
+The plugin is in [unreal/Jetselect](../unreal/Jetselect). For installing it and flying a first
+ship, see [unreal-setup.md](unreal-setup.md), which also says what has and has not been tested.
+
+Units are Unreal's where Unreal has one: cm, cm/s, degrees. Forces are in newtons and torques
+in newton metres. "World" means world axes. The ship's own axes are X forward, Y right, Z up.
 
 ## `UJetselectThrusterComponent` (scene component, one per thruster)
 
-Position and direction come from the component's transform relative to the physics body.
+Attach it where the force acts, with its X axis along the way it pushes the ship. The exhaust
+leaves the other way. Set `bForwardIsExhaust` if your nozzles point along the exhaust instead.
 
-| Settings | Outputs for your effects |
+| Setting | Meaning |
 |---|---|
-| Max thrust (N), min thrust, on/off or continuous | `Throttle` (0 to 1) |
-| Gimbal type, limits and rate | `Thrust` (N) |
-| Exhaust velocity | `GimbalRotation` |
-| Enabled | `bAtLimit` |
+| `MaxThrust`, `MinThrust` | N. The maximum is a hard cap. |
+| `bOnOff` | Full thrust or nothing, averaged by pulsing |
+| `ThrottleRate` | Fraction of full thrust per second, 0 for instant |
+| `ExhaustVelocity` | m/s, only to report propellant use |
+| `bThrusterEnabled`, `bStuckOn` | Damage. The other thrusters make up for it. |
+| `Gimbal`, `HingeAxis`, `HingeMin`, `HingeMax`, `ConeAngle`, `GimbalRate` | How it swivels |
+| `bFollowMotion` | Read its place again every frame, for engines on moving arms |
+
+| Output | Meaning |
+|---|---|
+| `Throttle` | 0 to 1. Drive your exhaust effect with it. |
+| `Thrust` | N |
+| `GimbalRotation` | Relative rotation for a nozzle mesh attached to this component |
+| `PropellantFlow` | kg/s |
+| `bAtLimit` | Cannot give more, or cannot give less |
+
+All settings can change while playing. The place and direction are remembered when play begins,
+so animating the component does not move the force. `RefreshThrusters` reads them again.
 
 ## `UJetselectFlightComputerComponent` (actor component, one per ship)
 
-Finds the thrusters, reads mass, centre of mass and inertia from the body, runs `step` on
-the physics tick and applies the forces. Applying can be switched off to get outputs only.
+It finds the thrusters on its actor and on actors attached to it, except those that have a
+flight computer of their own. It reads mass, centre of mass and inertia from the body on every
+physics step, so burning fuel or welding on cargo needs no extra call.
 
-- **Commands:** `Coast`, `HoldAttitude`, `PointAxisAt`, `SetTargetOrientation`,
-  `SetTargetVelocity`, `MatchVelocityWith(Component)`, `GoTo(Location)`,
-  `GoToComponent(Target, MyControlPoint)`, `HoldStation(Actor, Offset)`,
-  `SetPilotInput(Translation, Rotation)`
-- **Telemetry:** `GetReport`, `GetLayoutReport`
-- **Events:** `OnArrived`, `OnSaturationChanged`, `OnLayoutIssue`
-- **Setup:** reference-frame actor, priority, objective, and "configure body for space"
+### Orders
 
-"Configure body for space" corrects the engine defaults that break spaceflight: linear
-damping, gravity, sleeping, gyroscopic torque (off by default) and inertia conditioning.
+An order stays in force until it is replaced. Attitude and translation are independent.
 
-## Editor module
+| Attitude | |
+|---|---|
+| `FreeAttitude` | No torque. A spin continues. |
+| `HoldAttitude` | Stop turning |
+| `PointAxisAt(BodyAxis, WorldLocation)` | Aim an axis of the ship at a place |
+| `PointAxisAlong(BodyAxis, WorldDirection)` | Aim it along a direction |
+| `PointAxisAtComponent(BodyAxis, Target)` | Keep it aimed at a component |
+| `SetTargetOrientation(WorldRotation)` | Take up a full rotation |
+| `MatchOrientationOf(Target, RelativeRotation)` | The same, relative to a component that may turn |
 
-Thrust arrows, lever arms, a table of authority per axis, and warnings for axes that
-nothing can control.
+| Translation | |
+|---|---|
+| `FreeTranslation` | No force. Motion continues. |
+| `SetTargetVelocity(WorldVelocity)` | Travel at a velocity. Zero stops the ship. |
+| `MatchVelocityWith(Target)` | Match a component, including what its body's spin adds |
+| `GoTo(WorldLocation, MaxSpeed)` | Go to a place and stop there |
+| `GoToComponent(Target, MyControlPoint, MaxSpeed, Offset)` | Bring a part of the ship to a component and match its motion |
 
-## Boundary rules
+| Both | |
+|---|---|
+| `Coast` | No force, no torque |
+| `HoldStation(Actor, Offset, RelativeRotation, MaxSpeed)` | Keep a place beside another actor, turning with it |
+| `SetPilotInput(Translation, Rotation)` | Fly by hand, sticks from -1 to 1 along the ship's own axes |
+| `SetCommand(Command)`, `GetCommand` | Everything above as one struct, plus raw force and torque, and places that move with the reference frame |
 
-- Units convert in exactly one place. 1 N is 100 Unreal force units, 1 N·m is 10,000 torque
-  units and 1 kg·m² is 10,000 kg·cm².
-- The core uses only the algebra `v = w x r` and `r x F`, so Unreal's left-handed axes
-  should need no conversion. **check**
-- Chaos stores rotation, velocity and inertia in single precision, so slow turns and small
-  accelerations at high speed lose accuracy. Use the reference-frame actor to keep
-  velocities small. **check** the real thresholds.
-- Forces are applied on the physics step, not the game tick, using a simulation callback.
-- Commands replicate over the network; thruster outputs are worked out locally.
+If a target is destroyed, the ship stops turning and holds its velocity.
+
+In `SetPilotInput`, positive `Rotation.X` raises the right side, `Rotation.Y` lowers the nose
+and `Rotation.Z` turns the nose right. With `bPilotFlightAssist` the translation stick sets a
+speed. Without it the stick sets a push, and the ship drifts when it is released.
+
+### Telemetry
+
+- `GetReport`: status, requested and achieved force and torque, the share delivered, distance,
+  angle, speed error, estimated time to go, propellant flow.
+- `GetLayoutReport`: the largest force, torque and acceleration along each axis, and a list of
+  problems in words. It can be slow for ships with many thrusters, see Costs below.
+- `GetThrusters`: the thrusters in use.
+- `OnArrived`: once per order, when all its goals are reached.
+- `OnSaturationChanged`: the thrusters have become unable, or able again, to do what is asked.
+- `OnLayoutIssue`: the thrusters changed and now there is something the ship cannot do.
+- `GetLastStep` (C++): the raw `jetselect::StepResult`.
+
+### Setup
+
+| Setting | Meaning |
+|---|---|
+| `bThrustersEnabled` | Main switch |
+| `bApplyForces` | Clear it to get outputs only |
+| `bConfigureBodyForSpace` | Run `ConfigureBodyForSpace` when play begins. On by default. |
+| `Priority`, `Objective`, `AuthorityMargin` | See `Settings` in [api.md](api.md) |
+| `bTurnToBurn` | The ship may turn by itself to use a stronger engine |
+| `ReferenceFrame` | Velocities are measured relative to this actor |
+| `ExternalAcceleration` | cm/s², what your own gravity does to the ship, to be countered |
+| `MaxTurnRate`, `AngleTolerance`, `PositionTolerance`, `VelocityTolerance` | Limits, and what counts as arrived |
+| `PilotMaxSpeed`, `PilotMaxTurnRate`, `bPilotFlightAssist` | For `SetPilotInput` |
+| `bDrawForces`, `DrawScale` | Debug drawing |
+
+- `ConfigureBodyForSpace` changes the engine defaults that break spaceflight: it turns off
+  damping, gravity, sleeping and inertia conditioning, turns on gyroscopic torque, and raises
+  the spin limit to at least 3600 degrees per second.
+- `CheckSetup` returns everything that looks wrong, in words. It also runs by itself one second
+  after play begins, and writes what it finds to the log under `LogJetselect`.
+- `SetPhysicsBody` picks the body, if it is not the actor's own root.
+- `RefreshThrusters` reads the thrusters again after one has been moved.
+
+## Editor
+
+Selecting a flight computer or a thruster shows the push of every thruster, the range of its
+gimbal, the lever arm to the centre of mass, and a table of what the ship can do along each
+axis, with warnings in yellow.
+
+## How it works
+
+- **Physics step.** A Chaos simulation callback runs `jetselect::step` on the physics thread
+  before every step, with async physics on or off. The game thread hands it the orders each
+  frame, and reads the outputs back after physics.
+- **Force.** The sum of all thruster forces is applied at the centre of mass, along with the
+  sum of their torques. For a rigid body this is the same as pushing at each thruster.
+- **Targets.** If a target is fixed to a simulating body, that body is read on the physics
+  thread at the moment of the step. Otherwise its velocity comes from how far it moved since
+  the last frame.
+- **Units** are converted in one file, `JetselectUnits.h`: 1 N is 100 Unreal force units, 1 N m
+  is 10,000 torque units and 1 kg m² is 10,000 kg cm².
+- **No handedness conversion.** Unreal's axes are left-handed, but only drawings care. The
+  library uses `v = w x r`, `torque = r x F` and quaternion rotation. Unreal computes all three
+  with the same formulas in terms of components, so components can be copied as they are.
+- **Velocity.** Chaos stores the velocity of the centre of mass and the position of the actor's
+  origin. The plugin converts between them.
+- **Modules.** `JetselectCore` is the library, copied in by `tools/package_unreal.py` and
+  compiled with precise floating point. `JetselectRuntime` has the components, and
+  `JetselectEditor` the drawing.
+
+## Limits
+
+- **Precision.** Chaos stores rotation, velocity and inertia in single precision, whatever the
+  plugin does. At 7.5 km/s a stored velocity moves in steps of about 0.06 cm/s. If your ships
+  really move that fast through the world, fine manoeuvres will be rough. `ReferenceFrame`
+  makes commands convenient there but cannot bring the lost digits back. Keeping the scene
+  itself slow can.
+- **Networking.** Orders replicate from the server, so give them there. Each machine then flies
+  the body itself if it simulates there. Where it does not, outputs stay at zero. Chaos
+  resimulation (network physics prediction) is not supported: the solver's memory is not
+  rewound.
+- **One body.** A ship is one rigid body, possibly welded. Ships joined by physics constraints
+  are not modelled as one.
+- **Two flight computers on one body**, for example after welding two ships together, would
+  fight. Clear `bThrustersEnabled` on one of them.
+- **Thrusters.** At most 128 per ship. Raise `JETSELECT_MAX_THRUSTERS` in
+  `JetselectCore.Build.cs` for more. Extra ones are ignored, and `CheckSetup` says so.
+
+## Costs
+
+Measured on one core of a shared cloud machine, outside Unreal, with GCC at -O2 and random
+thruster layouts. Take them as orders of magnitude.
+
+| Thrusters | Working out the thrusts, per physics step | `GetLayoutReport`, when something changed |
+|---|---|---|
+| 24 | 0.03 ms | 1 ms |
+| 64 | 0.02 ms | 35 ms |
+| 128 | 0.05 ms | 180 ms |
+
+`GetLayoutReport` runs on the game thread, so call it at a moment when a hitch does not matter.
+It only runs by itself if something is bound to `OnLayoutIssue`, or while you have a ship
+selected in the editor. Each ship uses a few hundred kB of memory.
