@@ -257,7 +257,10 @@ TEST_CASE("turn: jets that cannot be throttled down all the way") {
         ship, Attitude::orientation({.orientation = Quat::from_axis_angle({1, 2, 3}, 150_deg)}),
         tick, 60);
     CHECK(run.attitude.settled_at < 1.3 * estimate_turn_time(ship, {1, 2, 3}, 150_deg));
-    CHECK(late_angle(run) < 0.05_deg);
+    // It keeps nudging itself back, never more finely than one tick at the lowest thrust. How far
+    // it wanders depends on rounding, so on the platform: over 24 all but identical starts up to
+    // 0.04 degrees for a tenth, and 0.18 for a half.
+    CHECK(late_angle(run) < 0.6_deg * least);
     CHECK(lost(run) == 0);
 }
 
