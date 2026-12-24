@@ -460,3 +460,58 @@ TEST_CASE("property: thrusters with a minimum do not flicker while the request d
     }
     CHECK(most <= 6);
 }
+
+TEST_CASE("property: directions in single precision cost neither accuracy nor propellant") {
+    int wasteful = 0;
+    for (int i = 0; i < 8000; ++i) {
+        INFO("ship " << i);
+        Random random(14'000'000u + static_cast<unsigned>(i));
+        Ship ship = random_ship(random, {.thrusters = 5 + random.below(30),
+                                         .style = static_cast<Style>(random.below(5)),
+                                         .force = 1e6,
+                                         .size = 1000});
+        ship.settings.priority = priorities[random.below(3)];
+        Ship crooked = through_single_precision(ship, random.orientation());
+        const Wrench request = attainable_wrench(random, ship, random.power_of_ten(-4, -0.05));
+        EXPECT(relative_distance(ship, allocate(crooked, request, {}, dt).achieved, request) <
+               1e-5 * relative_distance(ship, request, {}));
+
+        ship.settings.objective = crooked.settings.objective = Objective::MinimumFuel;
+        const Allocation cheapest = allocate(ship, request, {}, dt);
+        const Allocation a = allocate(crooked, request, {}, dt);
+        EXPECT(relative_distance(ship, a.achieved, request) <
+               1e-5 * relative_distance(ship, request, {}));
+        wasteful += total_thrust(a) > 1.02 * total_thrust(cheapest);
+    }
+    // Some requests on the very edge leave next to no choice.
+    CHECK(wasteful <= 2);
+}
+
+TEST_CASE("property: too big a request gets as much from directions in single precision") {
+    // Twenty-four jets on a long hull, so that many of them do the same.
+    Ship ship{.body = {.mass = 5e14, .inertia = Mat3::diagonal(2e21, 1.5e22, 1.5e22)}};
+    for (int i = 0; i < 24; ++i) {
+        const double x = i & 1 ? 1 : -1, y = i & 2 ? 1 : -1, z = i & 4 ? 1 : -1;
+        const Vec3 ways[] = {{-x, 0, 0}, {0, -y, 0}, {0, 0, -z}};
+        ship.thrusters.push_back({.position = {1e4 * x, 3e3 * y, 3e3 * z},
+                                  .direction = ways[i / 8],
+                                  .max_thrust = 2e10});
+    }
+    int too_big = 0;
+    for (int i = 0; i < 2000; ++i) {
+        INFO("request " << i);
+        Random random(15'000'000u + static_cast<unsigned>(i));
+        const Vec3 turn = random.direction();
+        const Wrench request{
+            .force = random.direction() * (1.6e11 * random.between(0.3, 1.2)),
+            .torque = Vec3{turn.x * 4.8e14, turn.y * 1.04e15, turn.z * 1.04e15} *
+                      random.between(0.3, 1.2)};
+        const Allocation exact = allocate(ship, request, {}, dt);
+        const Allocation a =
+            allocate(through_single_precision(ship, random.orientation()), request, {}, dt);
+        too_big += exact.status == Status::Saturated;
+        EXPECT(length(a.achieved.force - exact.achieved.force) < 1e-3 * length(request.force));
+        EXPECT(length(a.achieved.torque - exact.achieved.torque) < 1e-3 * length(request.torque));
+    }
+    CHECK(too_big > 1000);
+}

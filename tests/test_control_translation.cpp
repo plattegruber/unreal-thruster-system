@@ -475,6 +475,44 @@ TEST_CASE("travel: rounding errors in the thrusters' directions neither stop it 
     }
 }
 
+TEST_CASE("travel: a hull point that a long turn brings to its place is not there yet") {
+    // The middle of the ship hardly has to move, or not at all.
+    struct Case {
+        Ship ship;
+        double bow, dt, tolerance;
+    };
+    const double mass = 2.5e14, across = mass * 3.4e7;
+    const Case cases[] = {
+        {box_ship(4e5, {20, 4, 4}, 2e4, Mat3::diagonal(4e6, 5e7, 5e7)), 20, tick, 0.05},
+        {box_ship(mass, {1e4, 2e3, 2e3}, 1.2e12, Mat3::diagonal(across / 10, across, across)), 1e4,
+         0.5, 1}};
+    for (const auto& [ship, bow, dt, tolerance] : cases) {
+        for (const double off : {0.0, 0.005}) {
+            CAPTURE(bow, off);
+            const Quat turned = Quat::from_axis_angle({0, 0, 1}, pi / 2);
+            const Command dock{
+                .attitude = Attitude::orientation({.orientation = turned, .tolerance = 2e-4}),
+                .translation = Translation::go_to({.target = {.position = {bow * off, bow, 0}},
+                                                   .control_point = Vec3{bow, 0, 0},
+                                                   .position_tolerance = tolerance,
+                                                   .velocity_tolerance = 0.02})};
+            const double allowed = 3600 * dt;
+            const Run run = sim::run(ship, {}, always(dock), dt, allowed);
+            const double there = run.translation.reported_arrival_at;
+            REQUIRE(there < allowed);
+            int gave_up = 0, too_soon = 0;
+            for (const Sample& sample : run.samples) {
+                const double left = there - sample.time;
+                if (left <= 0) break;
+                gave_up += sample.report.status == Status::Underactuated;
+                too_soon += sample.report.translation.time_to_go < 0.5 * left - 5 * dt;
+            }
+            CHECK(gave_up == 0);
+            CHECK(too_soon == 0);
+        }
+    }
+}
+
 TEST_CASE("travel: random ships that are told to stop spinning", "[random]") {
     // The single ones used to shoot far past the target.
     const std::uint64_t seed =

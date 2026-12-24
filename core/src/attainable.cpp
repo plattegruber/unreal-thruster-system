@@ -114,7 +114,6 @@ double solve_ray(const Layout& layout, LinearProgram& lp, const Vec6& committed,
     const bool hopeless = size == infinity;
     const std::size_t thrusters = lp.count, scale = lp.count++;
     lp.target = committed;
-    lp.negligible = 1e-7;
     lp.upper[scale] = hopeless ? 0 : infinity;
     lp.cost[scale] = -1;
     lp.column[scale] = {};

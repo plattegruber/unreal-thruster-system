@@ -60,7 +60,7 @@ struct Layout {
     // removed, or full thrust of all side jets would pass for a feeble reverse thrust.
     std::size_t dropped_count = 0;
     std::size_t one_way_count = 0;
-    std::array<Vec6, 12> dropped{};
+    std::array<Vec6, 6> dropped{};
     // Columns that take part in some combination that adds up to nothing. The ship can push both
     // ways along whatever these span, and along nothing else.
     std::array<bool, max_ways> balanced{};

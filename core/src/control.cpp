@@ -868,6 +868,7 @@ struct Trip {
     Vec3 acceleration{};  // that keeps `excess` as it is
     double true_distance = 0;
     double true_excess = 0;
+    bool counts_on_turn = false;  // to bring the point there
 };
 
 Trip trip_to(const Craft& craft, const Translation& goal, const Ship& ship,
@@ -882,6 +883,7 @@ Trip trip_to(const Craft& craft, const Translation& goal, const Ship& ship,
     const double ahead = clamp_to((length(attitude.rotation) - 0.01) / 0.04, 0, 1);
     const Vec3 then = arm == Vec3{} ? arm : turned(attitude.rotation * ahead, arm);
     const Vec3 rate = craft.rate + (attitude.target_rate - craft.rate) * ahead;
+    trip.counts_on_turn = ahead > 0 && !(arm == Vec3{});
     trip.distance = distance - then;
     trip.excess = excess + cross(rate, then);
     trip.acceleration = craft.body(goal.target.acceleration) -
@@ -1018,7 +1020,8 @@ TranslationPlan plan_translation(const Craft& craft, const Translation& goal, co
     } else {
         p.error = trip.true_distance;
         double distance = length(trip.distance);
-        Vec3 way = normalized(trip.distance);
+        // In the right place there may still be some speed to lose.
+        Vec3 way = normalized(trip.distance == Vec3{} ? -trip.excess : trip.distance);
         Push brake, push;
         double wait = 0;
         for (int attempt = 0; attempt < 2 && !(way == Vec3{}); ++attempt) {
@@ -1070,7 +1073,7 @@ TranslationPlan plan_translation(const Craft& craft, const Translation& goal, co
             distance = length(nearest);
             way = normalized(nearest);
         }
-        able = smaller(brake.scale, push.scale);
+        able = way == Vec3{} ? infinity : smaller(brake.scale, push.scale);
         const double authority = craft.margin * brake.scale;
         Response response{.settling = larger(approach_ticks * craft.dt,
                                              swing_allowance * larger(brake.swing, push.swing)),
@@ -1117,6 +1120,7 @@ TranslationPlan plan_translation(const Craft& craft, const Translation& goal, co
         p.time_to_go = wait + stopping +
                        travel_time(std::hypot(distance, 0.5 * drift * stopping), closing,
                                    push.scale, authority, goal.max_speed);
+        if (trip.counts_on_turn) p.time_to_go = larger(p.time_to_go, attitude.time_to_go);
     }
     // Turning to burn again takes long, so when burning do not stop at the very edge.
     const double strictness = had_arrived ? 1 : (burn ? 0.5 : 0.9);

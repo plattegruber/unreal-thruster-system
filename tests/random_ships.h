@@ -168,6 +168,18 @@ inline Wrench any_wrench(Random& random, const Ship& ship, double strength) {
             .torque = random.direction() * (force * size_of(ship))};
 }
 
+// The ship as a game engine hands it over: the directions of its thrusters have been in the world,
+// where the ship lies at an odd angle, in single precision.
+inline Ship through_single_precision(Ship ship, const Quat& orientation) {
+    const auto stored = [](double v) { return static_cast<double>(static_cast<float>(v)); };
+    for (Thruster& t : ship.thrusters) {
+        const Vec3 way = rotate(orientation, normalized(t.direction));
+        t.direction = normalized(rotate(conjugate(orientation),
+                                        {stored(way.x), stored(way.y), stored(way.z)}));
+    }
+    return ship;
+}
+
 // Distance between two wrenches as a share of the ship's total thrust.
 inline double relative_distance(const Ship& ship, const Wrench& a, const Wrench& b) {
     return std::fmax(length(a.force - b.force),

@@ -6,9 +6,14 @@
 namespace jetselect::detail {
 namespace {
 
-// All relative to rows and columns that have been scaled to order one.
-constexpr double feasibility_tolerance = 1e-9;
+// Relative to rows and columns that have been scaled to order one. Thruster directions that have
+// been through single precision are off by up to 1e-7, so a target right on the edge of what is
+// possible may miss it by as much.
+constexpr double feasibility_tolerance = 3e-7;
 constexpr double cost_tolerance = 1e-10;
+// An effect on another column that comes to less than this share of the entering one's own is such
+// an error too, and left out. A basis that relies on two of those cannot be inverted.
+constexpr double negligible = 3e-7;
 
 constexpr std::size_t nothing = static_cast<std::size_t>(-1);
 
@@ -22,8 +27,8 @@ struct Simplex {
     std::array<bool, max_columns + 6> at_upper{};
     std::array<bool, max_columns + 6> in_basis{};
     Vec6 target{};
+    std::array<double, max_columns + 6> size{};  // of each column before the rows were scaled
     double largest_cost = 1;
-    double negligible = 0;
 
     std::array<std::size_t, 6> basis{};
     Mat6 inverse{};
@@ -72,8 +77,14 @@ struct Simplex {
         }
         price = {};
         for (std::size_t k = 0; k < 6; ++k) {
-            // Clamping only removes rounding error.
-            value[k] = clamp_to(dot6(inverse[k], rest), 0, upper[basis[k]]);
+            // Only rounding error takes a value out of its bounds. Move the target along with it.
+            // Left out instead, a column with next to no effect on this one could later enter for
+            // it and take a billion times as much of the error.
+            const double exact = dot6(inverse[k], rest);
+            value[k] = clamp_to(exact, 0, upper[basis[k]]);
+            for (std::size_t r = 0; r < 6; ++r) {
+                target[r] -= (exact - value[k]) * column[basis[k]][r];
+            }
             for (std::size_t r = 0; r < 6; ++r) price[r] += cost[basis[k]] * inverse[k][r];
         }
         return true;
@@ -118,6 +129,7 @@ struct Simplex {
             Vec6 rate{};
             for (std::size_t k = 0; k < 6; ++k) {
                 rate[k] = sign * dot6(inverse[k], column[enter]);
+                if (std::abs(rate[k]) * size[basis[k]] <= negligible * size[enter]) rate[k] = 0;
             }
 
             // How far it can go before each of them hits a bound. The rule against cycling
@@ -125,7 +137,7 @@ struct Simplex {
             Vec6 reach{};
             double distance = infinity;
             for (std::size_t k = 0; k < 6; ++k) {
-                if (std::abs(rate[k]) <= negligible) continue;
+                if (rate[k] == 0) continue;
                 double room = rate[k] < 0 ? value[k] : upper[basis[k]] - value[k];
                 if (room < (careful ? 1e-11 : 0)) room = 0;
                 reach[k] = room / std::abs(rate[k]);
@@ -134,7 +146,7 @@ struct Simplex {
             // Among ties, the biggest pivot is the most accurate.
             std::size_t leave = nothing;
             for (std::size_t k = 0; k < 6; ++k) {
-                if (std::abs(rate[k]) <= negligible) continue;
+                if (rate[k] == 0) continue;
                 if (reach[k] > distance * (1 + 1e-12)) continue;
                 if (leave == nothing ||
                     (careful ? basis[k] < basis[leave]
@@ -170,7 +182,6 @@ void solve_linear(const LinearProgram& p, LinearResult& result) {
     result = {};
     Simplex s;
     s.count = p.count;
-    s.negligible = p.negligible;
 
     // Rows to a largest entry of one.
     Vec6 row_scale{};
@@ -186,6 +197,7 @@ void solve_linear(const LinearProgram& p, LinearResult& result) {
     for (std::size_t j = 0; j < p.count; ++j) {
         for (std::size_t r = 0; r < 6; ++r) s.column[j][r] = p.column[j][r] * row_scale[r];
         s.upper[j] = p.upper[j];
+        s.size[j] = std::sqrt(dot6(p.column[j], p.column[j]));
     }
 
     // First make the equations hold: start from six artificial columns that satisfy them
@@ -196,6 +208,7 @@ void solve_linear(const LinearProgram& p, LinearResult& result) {
         s.column[j][k] = s.target[k] < 0 ? -1 : 1;
         s.cost[j] = 1;
         s.upper[j] = infinity;
+        s.size[j] = 1 / row_scale[k];
         s.basis[k] = j;
         s.in_basis[j] = true;
         target_size = larger(target_size, std::abs(s.target[k]));
@@ -211,17 +224,11 @@ void solve_linear(const LinearProgram& p, LinearResult& result) {
     result.feasible = missing <= feasibility_tolerance * larger(target_size, 1e-300);
     if (!result.feasible) return;
 
-    // Then hold the artificial columns at the rounding error they have left, and optimise.
+    // Then hold the artificial columns at zero, and optimise.
     for (std::size_t k = 0; k < 6; ++k) {
         const std::size_t j = p.count + k;
         s.cost[j] = 0;
         s.upper[j] = 0;
-    }
-    for (std::size_t k = 0; k < 6; ++k) {
-        if (s.basis[k] < p.count) continue;
-        for (std::size_t r = 0; r < 6; ++r) {
-            s.target[r] -= s.value[k] * s.column[s.basis[k]][r];
-        }
     }
     s.largest_cost = 0;
     for (std::size_t j = 0; j < p.count; ++j) {

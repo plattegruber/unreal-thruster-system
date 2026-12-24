@@ -24,9 +24,6 @@ struct LinearProgram {
     std::array<double, max_columns> cost{};
     std::array<double, max_columns> upper{};  // may be infinite
     Vec6 target{};
-    // Effects smaller than this, next to the largest one on the same row, may be ignored. Two
-    // rows that only rounding error connects make for a basis that cannot be inverted.
-    double negligible = 1e-9;
 };
 
 struct LinearResult {

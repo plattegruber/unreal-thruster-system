@@ -97,6 +97,42 @@ void remove_along(const Vec6& direction, Vec6& v) {
     for (std::size_t r = 0; r < 6; ++r) v[r] -= along * direction[r];
 }
 
+// Adds what the directions in `from` have square to those in `to`. The most first, since scaling
+// up a small remainder scales up its rounding error as well.
+void add_rest(Directions from, Directions& to) {
+    for (std::size_t k = 0; k < to.count; ++k) {
+        for (Vec6& way : from.way) remove_along(to.way[k], way);
+    }
+    while (to.count < 6) {
+        Vec6 most{};
+        for (const Vec6& way : from.way) {
+            if (dot6(way, way) > dot6(most, most)) most = way;
+        }
+        const double length = std::sqrt(dot6(most, most));
+        if (length < 1e-3) return;
+        for (double& entry : most) entry /= length;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (Vec6& way : from.way) remove_along(most, way);
+        }
+        to.way[to.count++] = most;
+    }
+}
+
+// The same directions, but with every axis of the ship that is a rounding error away from being
+// among them taken as it is. Removing an axis leaves true zeros. Removing one that leans by 1e-8
+// leaves a row of 1e-8, which the solvers would take for something to balance.
+Directions along_axes(const Directions& found) {
+    Directions out;
+    for (std::size_t r = 0; r < 6; ++r) {
+        Vec6 axis{}, rest{};
+        axis[r] = rest[r] = 1;
+        for (std::size_t k = 0; k < found.count; ++k) remove_along(found.way[k], rest);
+        if (dot6(rest, rest) < weakest_grip * weakest_grip) out.way[out.count++] = axis;
+    }
+    add_rest(found, out);
+    return out;
+}
+
 // Directions among rows first..last-1, looking at those rows alone, in which none of the chosen
 // columns has a proper grip. Removes them from the chosen columns.
 Directions drop_weak_directions(Layout& layout, const Choice& chosen, std::size_t first,
@@ -119,25 +155,13 @@ Directions drop_weak_directions(Layout& layout, const Choice& chosen, std::size_
         if (!(grip < weakest_grip)) continue;
         weak.way[weak.count++] = direction;
     }
+    weak = along_axes(weak);
     for (std::size_t i = 0; i < layout.count; ++i) {
         for (std::size_t k = 0; k < weak.count && chosen[i]; ++k) {
             remove_along(weak.way[k], layout.column[i]);
         }
     }
     return weak;
-}
-
-// The axis of the ship that `direction` is a rounding error away from, or else `direction`.
-Vec6 nearest_axis(const Vec6& direction) {
-    for (std::size_t r = 0; r < 6; ++r) {
-        Vec6 rest = direction;
-        rest[r] = 0;
-        if (dot6(rest, rest) > weakest_grip * weakest_grip) continue;
-        Vec6 axis{};
-        axis[r] = 1;
-        return axis;
-    }
-    return direction;
 }
 
 Directions drop_all_weak_directions(Layout& layout, const Choice& chosen) {
@@ -328,26 +352,16 @@ bool cancel(const Layout& layout, const Choice& usable, std::size_t i, LinearRes
 void drop_noise(Layout& layout) {
     Choice all{};
     for (std::size_t i = 0; i < layout.count; ++i) all[i] = layout.cap[i] > 0;
+    Directions dropped;
     if (!is_well_conditioned(gram_of(layout, all), 1e-6)) {
-        const Directions weak = drop_all_weak_directions(layout, all);
-        for (std::size_t k = 0; k < weak.count; ++k) layout.dropped[k] = weak.way[k];
-        layout.dropped_count = weak.count;
+        dropped = drop_all_weak_directions(layout, all);
     }
+    layout.dropped_count = dropped.count;
     find_balanced(layout);
-    const Directions weak = drop_all_weak_directions(layout, layout.balanced);
-    for (std::size_t k = 0; k < weak.count; ++k) {
-        // This finds the ones above again. Keep what is square to them.
-        Vec6 way = nearest_axis(weak.way[k]);
-        const std::size_t so_far = layout.dropped_count + layout.one_way_count;
-        for (int pass = 0; pass < 2; ++pass) {
-            for (std::size_t j = 0; j < so_far; ++j) remove_along(layout.dropped[j], way);
-        }
-        const double left = std::sqrt(dot6(way, way));
-        if (left < 1e-3) continue;
-        for (double& entry : way) entry /= left;
-        layout.dropped[so_far] = way;
-        ++layout.one_way_count;
-    }
+    // This finds the ones above again.
+    add_rest(drop_all_weak_directions(layout, layout.balanced), dropped);
+    layout.one_way_count = dropped.count - layout.dropped_count;
+    layout.dropped = dropped.way;
     for (std::size_t i = 0; i < layout.count; ++i) {
         for (double& entry : layout.column[i]) {
             if (std::abs(entry) < no_grip) entry = 0;

@@ -11,8 +11,11 @@ namespace {
 constexpr std::size_t most_in_use = 7;
 
 // Layout sees to it that thrusters have at least a millionth of their thrust along anything that
-// matters. A direction in which one has less than this of what it has in all is rounding error.
-constexpr double just_noise = 1e-9;
+// matters. A direction in which one has less than this of what it has in all is rounding error,
+// which is 1e-7 if the directions of the thrusters have been through single precision.
+constexpr double just_noise = 2e-7;
+// Thrusters that differ by less than this can still hold a row, but not with a steady hand.
+constexpr double shaky = 1e-4;
 
 using Small = std::array<double, most_in_use>;
 using SmallMatrix = std::array<Small, most_in_use + 6>;  // of columns
@@ -259,16 +262,33 @@ struct Walk {
         return true;
     }
 
-    // Whether the held rows can still be put right by the thrusters in use without this one.
+    // Whether the thrusters in use can put the held rows right with a steady hand without this
+    // one. For that they must differ enough in what they do to those rows.
     bool holds_without(std::size_t place) const {
-        SmallMatrix across{}, nothing{};
-        std::size_t n = 0;
+        std::array<std::array<double, 3>, most_in_use> way{};
+        const auto dot = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
+            return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        };
         for (std::size_t k = 0; k < used_count; ++k) {
-            if (k == place) continue;
-            for (std::size_t r = 0; r < held_count; ++r) across[r][n] = held[used[k]][r];
-            ++n;
+            const auto& own = held[used[k]];
+            const double length = std::sqrt(dot(own, own));
+            if (k == place || !(length > 0)) continue;
+            for (std::size_t r = 0; r < 3; ++r) way[k][r] = own[r] / length;
         }
-        return make_triangle(across, held_count, n, nothing, 0).sound;
+        for (std::size_t found = 0; found < held_count; ++found) {
+            std::size_t best = 0;
+            for (std::size_t k = 1; k < used_count; ++k) {
+                if (dot(way[k], way[k]) > dot(way[best], way[best])) best = k;
+            }
+            const auto next = way[best];
+            const double squared = dot(next, next);
+            if (!(squared > shaky * shaky)) return false;
+            for (auto& other : way) {
+                const double along = dot(other, next) / squared;
+                for (std::size_t r = 0; r < 3; ++r) other[r] -= along * next[r];
+            }
+        }
+        return true;
     }
 
     // How fast the square of the distance would shrink with more of thruster i, and what of that
@@ -358,9 +378,9 @@ void find_closest(const ClosestProblem& p, ClosestResult& result) {
             const std::size_t i = w.used[k];
             const double end = step[k] > 0 ? w.high[i] : w.low[i];
             if (!(std::abs(end - w.x[i]) < share * std::abs(step[k]))) continue;
-            // One that hardly moves may be the only one to keep a held row right. Let it go a hair
-            // too far then; the end sees to that.
-            if (std::abs(step[k]) < 1e-6 * largest && !w.holds_without(k)) continue;
+            // One that hardly moves, next to the others or to its own range, may be the only one to
+            // keep a held row right. Let it go a hair too far then; the end sees to that.
+            if (std::abs(step[k]) < 1e-6 * larger(largest, 1) && !w.holds_without(k)) continue;
             share = std::abs(end - w.x[i]) / std::abs(step[k]);
             blocked = k;
         }
