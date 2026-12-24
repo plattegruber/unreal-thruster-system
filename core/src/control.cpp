@@ -15,6 +15,7 @@
 #include "jetselect/step.h"
 #include "jetselect/validate.h"
 #include "layout.h"
+#include "swivel.h"
 
 namespace jetselect {
 namespace detail {
@@ -53,6 +54,8 @@ struct Craft {
     std::array<double, max_thrusters> build_up{};    // s, from off to full thrust
     std::array<double, max_thrusters> swing_rate{};  // rad/s, of the nozzle; infinity if fixed
     std::array<Vec3, max_thrusters> nominal{};       // direction, unit
+    std::array<Vec3, max_thrusters> pointing{};      // where the nozzle points now, unit
+    std::array<double, max_thrusters> range{};       // rad, furthest it goes from nominal
     std::array<bool, max_thrusters> pulses{};        // on/off thrusters
     bool any_pulses = false;
     Quat to_body{};
@@ -180,6 +183,8 @@ struct Push {
     double scale = 0;     // times the direction asked about
     double build_up = 0;  // s, until it is there in full
     double swing = 0;     // s, until the nozzles point the right way, coming from the wrong one
+    double ready = 0;     // s, the same from where they are now
+    double unready = 0;   // s, the same from the far end of their range
     // The smallest change of speed that can be made this way, if it takes on/off thrusters: a
     // pair of them firing for one tick. Otherwise zero.
     double pulse = 0;
@@ -208,7 +213,7 @@ Push push_along(const Craft& craft, const Wrench& committed, const Wrench& direc
     // Each thruster counts for as much as it contributes.
     const Vec6 way = layout.to_scaled(direction);
     const double size = dot6(way, way);
-    double total = 0, weighted = 0, swinging = 0, pulsed = 0, pulse = 0;
+    double total = 0, weighted = 0, swinging = 0, ready = 0, unready = 0, pulsed = 0, pulse = 0;
     for (std::size_t i = 0; i < layout.count;) {
         // The columns of one thruster together.
         const std::size_t first = i, end = i + layout.ways[i], thruster = layout.thruster[i];
@@ -223,8 +228,11 @@ Push push_along(const Craft& craft, const Wrench& committed, const Wrench& direc
         total += worth;
         weighted += worth * craft.build_up[thruster];
         if (craft.swing_rate[thruster] < infinity && worth > 0) {
-            swinging += worth * 2 * angle_from_to(craft.nominal[thruster], net) /
-                        craft.swing_rate[thruster];
+            const double lean = angle_from_to(craft.nominal[thruster], net);
+            const double share = worth / craft.swing_rate[thruster];
+            swinging += share * 2 * lean;
+            ready += share * angle_from_to(craft.pointing[thruster], net);
+            unready += share * (lean + craft.range[thruster]);
         }
         if (craft.pulses[thruster] && part > 0) {
             pulsed += part;
@@ -234,6 +242,8 @@ Push push_along(const Craft& craft, const Wrench& committed, const Wrench& direc
     if (total > 0) {
         push.build_up = weighted / total;
         push.swing = swinging / total;
+        push.ready = ready / total;
+        push.unready = unready / total;
     }
     if (pulsed > 1e-6 * total &&
         !(steady_scale(craft, layout, committed, direction, rest) > 0.01 * push.scale)) {
@@ -863,7 +873,9 @@ TranslationPlan plan_translation(const Craft& craft, const Translation& goal, co
         const Vec3 sideways = trip.excess - way * closing;
         const bool pulsing = brake.pulse > 0 || push.pulse > 0;
         const double rest = pulsing ? 0.5 * goal.position_tolerance : 0;
-        Approach wanted = approach(larger(0, distance - rest), authority, response, wait);
+        // Braking starts once the nozzles have come round.
+        Approach wanted =
+            approach(larger(0, distance - rest), authority, response, wait + brake.ready);
         if (wanted.speed > goal.max_speed) {
             wanted.speed = goal.max_speed;
             wanted.slope = 0;
@@ -1056,14 +1068,17 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
         };
         const double stopping = closing / brake;  // s
         const double coasting = larger(0, distance / closing - 0.5 * stopping) + stopping;
-        const Approach turn_round = approach(distance, brake, response, to_brake.time + build_up);
+        // By the end of a turn the nozzles may have been steering the ship and point anywhere.
+        const Approach turn_round =
+            approach(distance, brake, response, to_brake.time + build_up + strong.unready);
         const bool braking =
             closing > 0 && (closing >= 0.97 * smaller(turn_round.speed, goal.max_speed) ||
                             (dot(last_aim, way) < 0 && coasting < 1.4 * again()));
         with = braking ? coasting + to_brake.time : again();
         if (braking) {
             const bool aligned = angle_from_to(nose, -way) < 0.3;
-            const Approach slow = approach(distance, brake, response, aligned ? 0 : to_brake.time);
+            const Approach slow = approach(distance, brake, response,
+                                           strong.ready + (aligned ? 0 : to_brake.time));
             const double along = correction(slow.speed - closing, brake, response, slow.reaction) -
                                  slow.slope * closing;
             // Lean a little to stop the sideways drift too. The direction to the goal swings
@@ -1171,7 +1186,8 @@ bool steers_by_swivelling(const Craft& craft) {
     return false;
 }
 
-void make_craft(const Ship& ship, const BodyState& state, double dt, Craft& craft) {
+void make_craft(const Ship& ship, const BodyState& state, const Memory& memory, double dt,
+                Craft& craft) {
     bool swivels = false;
     craft.turning = make_layout(ship);
     craft.layout = craft.turning;
@@ -1186,7 +1202,15 @@ void make_craft(const Ship& ship, const BodyState& state, double dt, Craft& craf
         craft.any_pulses = craft.any_pulses || craft.pulses[i];
         craft.build_up[i] = craft.pulses[i] ? 0 : 1 / t.max_throttle_rate;
         craft.nominal[i] = normalized(t.direction);
-        craft.swing_rate[i] = can_swivel(t) ? t.gimbal.max_rate : infinity;
+        craft.pointing[i] = craft.nominal[i];
+        craft.swing_rate[i] = infinity;
+        if (can_swivel(t)) {
+            craft.swing_rate[i] = t.gimbal.max_rate;
+            craft.range[i] = larger(t.gimbal.max_angle, -t.gimbal.min_angle);
+            if (memory.thruster_count == ship.thrusters.size()) {
+                craft.pointing[i] = thrust_direction(t, usable_gimbal(t, memory.gimbal[i]));
+            }
+        }
         swivels = swivels || can_swivel(t);
     }
     if (swivels) {
@@ -1216,7 +1240,7 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
         return result;
     }
     Craft craft;
-    make_craft(ship, state, dt, craft);
+    make_craft(ship, state, memory, dt, craft);
 
     const bool moving = command.translation.mode != TranslationMode::Free;
     double share = 1;

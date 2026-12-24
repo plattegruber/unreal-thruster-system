@@ -295,6 +295,31 @@ TEST_CASE("gimbal: the same at every size") {
     }
 }
 
+TEST_CASE("gimbal: a nozzle with next to nothing to do does not hold up the others") {
+    // One nozzle of this ship is still swinging and ideally off. Whether rounding makes that
+    // zero or a hair more depends on the size, and must not decide what the rest may do.
+    for (unsigned size = 0; size < 60; ++size) {
+        INFO("size " << size);
+        Random random(45'000'047u), sizes(size);
+        const Ship ship = any_movable_ship(random, 1);
+        random.power_of_ten(-3, 3);
+        random.power_of_ten(-6, 6);
+        const double length_factor = sizes.power_of_ten(-3, 3);
+        const double force_factor = sizes.power_of_ten(-6, 6);
+        Bench one{.ship = ship};
+        Bench two{.ship = scaled(ship, length_factor, force_factor / length_factor, 1)};
+        for (int tick = 0; tick < 10; ++tick) {
+            const Wrench w = attainable_wrench(random, frozen(ship, any_deflection(random, ship)));
+            const Allocation a = one.ask(w, 0.1);
+            const Allocation b =
+                two.ask({w.force * force_factor, w.torque * (force_factor * length_factor)}, 0.1);
+            for (std::size_t k = 0; k < ship.thrusters.size(); ++k) {
+                CHECK(std::abs(a.thrusters[k].throttle - b.thrusters[k].throttle) < 1e-3);
+            }
+        }
+    }
+}
+
 // ---- What usually goes wrong with vectored thrust ---------------------------------------
 
 TEST_CASE("gimbal: a request that passes through zero does not make the nozzles chatter") {

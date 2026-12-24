@@ -198,6 +198,23 @@ TEST_CASE("gimbal flight: tilting nacelles with a few jets fly like any other sh
     }
 }
 
+TEST_CASE("gimbal flight: slow nozzles are in place before the ship has to brake") {
+    // Trips after which the nozzles happened to point far from where braking needs them. The
+    // ship used to fly hundreds of metres past its target.
+    const unsigned seed = GENERATE(1u, 29u, 48u);
+    INFO("seed " << seed);
+    Random random(seed);
+    const Vec3 direction = random.direction();
+    const Vec3 target = direction * random.between(50, 1000);
+    const Ship ship = nacelles_and_jets(Gimbal::cone(90_deg, 1));
+    const Command command{.attitude = Attitude::automatic(), .translation = trip_to(target)};
+    const sim::Run run = sim::run(ship, {}, always(command), 0.04, 40);
+    CHECK(run.translation.settled_at < 35);
+    CHECK(run.translation.overshoot < 0.05);
+    CHECK(late_error(run, &sim::Sample::position_error) < 1e-3);
+    CHECK(lost_arrivals(run, &Report::translation) == 0);
+}
+
 TEST_CASE("gimbal flight: random ships with some thrusters on gimbals", "[random]") {
     const std::uint64_t seed = GENERATE(range(43'000'000u, 43'000'014u));
     INFO("seed " << seed);

@@ -172,7 +172,8 @@ All of these are tested, on thousands of random ships where that makes sense.
   the report says `Saturated` if the rest cannot make up for it.
 - The controller counts on the movable thrusters for pushing. For turning it does so only if that
   makes the ship much stronger about some axis; otherwise big engines stay out of it.
-- A slow nozzle makes the whole ship cautious. Give it a rate that swings it round in a fraction
+- A slow nozzle makes the whole ship cautious: it slows down early enough for the nozzles to come
+  round before they have to brake. Give it a rate that swings it round in a fraction
   of the time the ship takes to turn.
 - With `Objective::MinimumFuel` the directions are still those of least effort; only the thrusts
   at those directions are the cheapest.
