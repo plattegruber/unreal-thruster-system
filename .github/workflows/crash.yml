@@ -6,75 +6,26 @@ on:
 permissions:
   contents: read
 jobs:
-  crash:
-    name: ${{ matrix.name }}
-    runs-on: windows-2022
-    timeout-minutes: 30
+  minimal:
+    name: minimal ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { name: original, commit: 6efad8d }
-          - { name: original plus big stack, commit: 6efad8d, link: "-STACK:16777216" }
-          - { name: original with tests unoptimized, commit: 6efad8d, edit: tests }
-          - { name: original with library unoptimized, commit: 6efad8d, edit: library }
-          - { name: original with AddressSanitizer, commit: 6efad8d, flags: "-fsanitize=address" }
-          - { name: latest with the original line, commit: 9e297e3, edit: line }
-    defaults:
-      run:
-        shell: bash
+      matrix: { os: [windows-2022, windows-2025] }
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - name: Prepare
+      - shell: cmd
         run: |
-          cp -r diag "$RUNNER_TEMP/diag"
-          git worktree add --detach ../under-test ${{ matrix.commit }}
-          cd ../under-test
-          case "${{ matrix.edit }}" in
-            tests) echo 'target_compile_options(jetselect_tests PRIVATE /Od)' >> tests/CMakeLists.txt ;;
-            library) sed -i 's|^target_compile_features(jetselect PUBLIC cxx_std_20)|&\ntarget_compile_options(jetselect PRIVATE /Od)|' CMakeLists.txt ;;
-            line) sed -i -e '/const Ship smooth = lopsided ? lopsided_box() : small_box();/d' -e 's|const Ship ship = on_off(smooth);|const Ship ship = on_off(lopsided ? lopsided_box() : small_box());|' tests/test_onoff_control.cpp ;;
-          esac
-          git diff
-          dll=$(find "/c/Program Files/Microsoft Visual Studio/2022" -path '*Hostx64/x64/clang_rt.asan_dynamic-x86_64.dll' | head -1)
-          cygpath -w "$(dirname "$dll")" >> "$GITHUB_PATH"
-      - name: Build
-        env:
-          CXXFLAGS: "-Zi ${{ matrix.flags }}"
-        run: |
-          cd ../under-test
-          cmake -B build -DJETSELECT_BUILD_EXAMPLES=OFF "-DCMAKE_EXE_LINKER_FLAGS=-DEBUG -OPT:REF -OPT:ICF ${{ matrix.link }}"
-          cmake --build build --config Release --parallel --target jetselect_tests
-      - name: Run
-        run: |
-          cd ../under-test
-          exe=$(find build -name jetselect_tests.exe | head -1)
-          name="on/off flight: travelling and stopping with nothing but on/off jets"
-          MSYS2_ARG_CONV_EXCL='*' "$exe" "$name" && echo "RESULT: passed" || echo "RESULT: failed, exit $?"
-      - name: Debugger
-        if: matrix.flags == ''
-        run: |
-          cd ../under-test
-          exe=$(cygpath -w "$(find build -name jetselect_tests.exe | head -1)")
-          cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
-          ls -la "$cdb"
-          MSYS2_ARG_CONV_EXCL='*' timeout 300 "$cdb" -lines -G -cf "$(cygpath -w "$RUNNER_TEMP/diag/crash.cdb")" "$exe" "on/off flight: travelling and stopping with nothing but on/off jets" || true
-  stack:
-    name: stack use
-    runs-on: windows-2022
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - name: Measure
-        run: |
-          for commit in 5f879e5 9e297e3; do git worktree add --detach ../at-$commit $commit; done
-          for commit in 5f879e5 9e297e3; do for size in 128 32; do
-            cmake -S diag -B ../stack-$commit-$size -DSOURCE="$(cygpath -m "$PWD/../at-$commit")" -DJETSELECT_MAX_THRUSTERS=$size > /dev/null
-            cmake --build ../stack-$commit-$size --config Release --parallel > build.log || cat build.log
-            echo "== $commit, capacity $size"; ../stack-$commit-$size/Release/stack.exe
-          done; done
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl 2>&1 | findstr Version
+          for %%o in (/Od /O2) do for %%n in (1 16 128) do (
+            cl /nologo /std:c++20 /permissive- /EHsc %%o /DN=%%n0 diag\minimal.cpp /Fem.exe >nul && echo == plain struct, %%n0 items, %%o && m.exe
+          )
+          for %%o in (/Od /O2) do (
+            cl /nologo /std:c++20 /permissive- /EHsc %%o /DWITH_HEADERS /Icore\include diag\minimal.cpp /Fem.exe >nul && echo == jetselect::Ship, headers only, %%o && m.exe
+          )
+          cl /nologo /std:c++20 /permissive- /EHsc /O2 /DWITH_HEADERS /Zc:nrvo- /Icore\include diag\minimal.cpp /Fem.exe >nul && echo == Ship, /Zc:nrvo- && m.exe
+          cl /nologo /std:c++17 /permissive- /EHsc /O2 /DN=1280 diag\minimal.cpp /Fem.exe >nul && echo == plain struct, C++17 && m.exe
+          where clang-cl && clang-cl /nologo /std:c++20 /EHsc /O2 /DWITH_HEADERS /Icore\include diag\minimal.cpp /Fem.exe >nul && echo == Ship, clang-cl && m.exe
+          exit /b 0
