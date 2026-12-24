@@ -53,8 +53,6 @@ enum class EJetselectStatus : uint8
 	IterationLimit,
 	/** Something about the ship or the command is wrong. Thrusters are off. See CheckSetup. */
 	InvalidInput,
-	/** This part of the library does not exist yet. Thrusters are off. */
-	NotImplemented,
 	/** No physics step has run, or the body is not simulating. Thrusters are off. */
 	NotRunning
 };

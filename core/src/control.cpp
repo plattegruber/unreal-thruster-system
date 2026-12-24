@@ -616,10 +616,9 @@ AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, con
         normalized(across) * -correction(length(across), brake, response, wanted.reaction);
     demand.together = !(along < 0 && closing > 0);
     const Vec3 speed_error = turn.axis * (wanted.speed - closing) - across;
-    const double pulse =
-        pulsing ? grip_about(craft, normalized(speed_error)).speed_up.pulse : 0;
-    const Vec3 steady = craft.inverse_inertia * craft.gyroscopic -
-                        turn.axis * (wanted.slope * closing);
+    const double pulse = pulsing ? grip_about(craft, normalized(speed_error)).speed_up.pulse : 0;
+    const Vec3 steady =
+        craft.inverse_inertia * craft.gyroscopic - turn.axis * (wanted.slope * closing);
     if (!leave_it(craft, pulse, speed_error, steady)) {
         plan.torque = deliver_torque(craft, demand, share);
     }
@@ -1044,9 +1043,8 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
     // And with? Each turn counts, and so does the way back to the preferred attitude.
     const Push strong = push_along(craft, {}, {.force = nose * craft.mass, .torque = {}});
     const double build_up = strong.build_up;
-    Response response{
-        .settling = larger(approach_ticks * craft.dt, swing_allowance * strong.swing),
-        .build_up = build_up};
+    Response response{.settling = larger(approach_ticks * craft.dt, swing_allowance * strong.swing),
+                      .build_up = build_up};
     double half_turn = -1;  // s, worked out only if needed
     const auto turning_round = [&] {
         if (half_turn < 0) half_turn = swing_between(craft, nose, -nose, before.turn_axis).time;
@@ -1077,8 +1075,8 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
         with = braking ? coasting + to_brake.time : again();
         if (braking) {
             const bool aligned = angle_from_to(nose, -way) < 0.3;
-            const Approach slow = approach(distance, brake, response,
-                                           strong.ready + (aligned ? 0 : to_brake.time));
+            const Approach slow =
+                approach(distance, brake, response, strong.ready + (aligned ? 0 : to_brake.time));
             const double along = correction(slow.speed - closing, brake, response, slow.reaction) -
                                  slow.slope * closing;
             // Lean a little to stop the sideways drift too. The direction to the goal swings
@@ -1171,6 +1169,281 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, const Mem
     return burn;
 }
 
+// ---- Going through a point without stopping -------------------------------------------------
+
+// Worked out as a trip of a given duration during which the acceleration changes steadily from
+// one value to another. There is just one such trip that ends at the point with the velocity
+// asked for, and one with no acceleration at the end if any velocity will do.
+struct Passage {
+    bool on = false;
+    Vec3 way{};       // m, to the point
+    Vec3 velocity{};  // m/s, now
+    Vec3 wanted{};    // m/s, at the point
+    double speed_limit = infinity;
+    Vec3 acceleration{};       // to start with
+    Vec3 last_acceleration{};  // at the point
+};
+
+void solve_passage(Passage& p, double time, bool any_velocity) {
+    const Vec3 mean = p.way * (1 / time);
+    if (any_velocity) {
+        p.acceleration = (mean - p.velocity) * (3 / time);
+        p.last_acceleration = {};
+    } else {
+        p.acceleration = (3 * mean - 2 * p.velocity - p.wanted) * (2 / time);
+        p.last_acceleration = (p.velocity + 2 * p.wanted - 3 * mean) * (2 / time);
+    }
+}
+
+bool can_pass(Passage p, double time, bool any_velocity, double push) {
+    solve_passage(p, time, any_velocity);
+    const Vec3 a = p.acceleration, b = p.last_acceleration;
+    if (length(a) > push || length(b) > push) return false;
+    if (!is_finite(p.speed_limit)) return true;
+    const double limit = larger(1.0001 * p.speed_limit, length(p.velocity));
+    for (int i = 1; i <= 8; ++i) {
+        const double part = i / 8.0;
+        const Vec3 change = (a + (b - a) * (part / 2)) * (time * part);
+        if (length(p.velocity + change) > limit) return false;
+    }
+    return true;
+}
+
+// How long it has to take at the least. Infinity if there is no telling.
+double soonest_passage(const Passage& p, bool any_velocity, double push) {
+    // At a steady acceleration, which at high speed may well be about the only way.
+    const Vec3 ends = p.velocity + (any_velocity ? p.velocity : p.wanted);
+    const double steady = 2 * dot(p.way, ends) / dot(ends, ends);
+    double time = steady, too_short = 0;
+    if (!(steady > 0 && is_finite(steady) && can_pass(p, steady, any_velocity, push))) {
+        time = 0.1 * std::sqrt(length(p.way) / push);
+        if (steady > 0) time = smaller(time, 0.5 * steady);
+        for (int i = 0; !can_pass(p, time, any_velocity, push); ++i) {
+            if (i == 300 || !(time > 0)) return infinity;
+            too_short = time;
+            time *= 1.05;
+        }
+    }
+    for (int i = 0; i < 25; ++i) {
+        const double middle = 0.5 * (too_short + time);
+        (can_pass(p, middle, any_velocity, push) ? time : too_short) = middle;
+    }
+    return time;
+}
+
+// The highest speed along the unit vector `way`, relative to something that moves at `velocity`,
+// for which the speed as a whole stays within `most`.
+double speed_left(Vec3 velocity, Vec3 way, double most) {
+    if (!is_finite(most)) return most;
+    const double along = dot(velocity, way);
+    const double room = most * most - dot(velocity, velocity) + along * along;
+    return larger(0.02 * most, std::sqrt(larger(0, room)) - along);
+}
+
+// The least acceleration there is, without turning, either way along two directions.
+double push_both_ways(const Craft& craft, Vec3 a, Vec3 b) {
+    double weakest = infinity;
+    for (const Vec3 direction : {a, -a, b, -b}) {
+        if (direction == Vec3{}) continue;
+        const Wrench force{.force = direction * craft.mass, .torque = {}};
+        weakest = smaller(weakest, attainable_scale(craft.layout, {}, force));
+    }
+    return weakest < infinity ? larger(0, weakest) : 0;
+}
+
+// Decides when to be at the point, and whether to turn a main engine to get there.
+void schedule_passage(Craft& craft, const Attitude& attitude, const Passage& passage,
+                      Memory& memory) {
+    memory.passing = Passing::Missed;  // unless there is a way
+    memory.pass_time = infinity;
+    const Vec3 way = normalized(passage.way);
+    const Vec3 change = normalized(passage.wanted - passage.velocity);
+    const double weakest = push_both_ways(craft, way, change);
+    if (weakest > 0) {
+        const double push = 0.95 * weakest;
+        const double with = soonest_passage(passage, false, push);
+        const double any = soonest_passage(passage, true, push);
+        // Do not back up for a long run just to have the right velocity.
+        const bool steer = with <= 2 * any;
+        memory.pass_time = steer ? with : any;
+        if (memory.pass_time < infinity) {
+            memory.passing = steer ? Passing::Steering : Passing::Hitting;
+        }
+    }
+
+    const Vec3 strongest = strongest_push(craft.layout) * (1 / craft.mass);
+    const Vec3 nose = normalized(strongest);
+    if (!attitude.serve_translation || nose == Vec3{} || way == Vec3{}) return;
+    // Turn, burn, turn round, burn. Or else straight through at the speed asked for.
+    const double turning = swing_between(craft, nose, way, memory.turn_axis).time;
+    const double half_turn = swing_between(craft, nose, -nose, memory.turn_axis).time;
+    if (!(turning + half_turn < infinity)) return;
+    Passage burn = passage;
+    burn.way = burn.way - burn.velocity * turning;
+    burn.wanted = no_longer_than(burn.wanted, 0.95 * passage.speed_limit);
+    Passage straight = burn;
+    straight.wanted = normalized(burn.way) * length(burn.wanted);
+    const double push = 0.8 * craft.margin * length(strongest);
+    // What the engine leaves over is up to the small thrusters.
+    const double trimming = 2 * std::sqrt(0.05 * length(passage.way) / weakest);
+    const double extra = turning + half_turn + smaller(half_turn, trimming);
+    double time = extra + soonest_passage(burn, false, push);
+    const double direct = extra + soonest_passage(straight, false, push);
+    if (!(time <= 1.5 * direct)) {
+        time = direct;
+        burn = straight;
+    }
+    if (time < memory.pass_time) {
+        memory.pass_time = time;
+        memory.passing = Passing::Following;
+        memory.pass_velocity = rotate(conjugate(craft.to_body), burn.wanted);
+    }
+}
+
+bool on_the_way(const Memory& memory) {
+    return memory.passing == Passing::Steering || memory.passing == Passing::Hitting ||
+           memory.passing == Passing::Following;
+}
+
+// Keeps up with a goal to pass through a point. Except while steering, which only takes a push,
+// it is replaced by a goal of another kind.
+Passage plan_passage(Craft& craft, const Attitude& attitude, const Ship& ship, Translation& goal,
+                     const Memory& before, Memory& memory) {
+    Passage passage;
+    memory.passing = Passing::No;
+    memory.pass_point = memory.pass_velocity = {};
+    memory.pass_time = 0;
+    const Vec3 point = goal.target.position, velocity = goal.target.velocity;
+    if (goal.mode != TranslationMode::GoTo || !goal.pass_through || velocity == Vec3{}) {
+        return passage;
+    }
+    memory.pass_point = point;
+
+    const double step = length(velocity) * craft.dt;
+    const Vec3 moved = point - before.pass_point;
+    const bool known = before.passing != Passing::No;
+    const bool same = known && length(moved) <= 0.5 * step;
+    if (known && !same && length(moved - velocity * craft.dt) <= 0.5 * step) {
+        memory.passing = Passing::Matching;
+        return passage;
+    }
+
+    // As it looks once the ship has turned the way it is meant to.
+    const Turn turn = turn_to_goal(craft, attitude, before.turn_axis);
+    AttitudePlan later;
+    later.rotation = turn.axis * turn.angle;
+    later.target_rate = craft.rate;
+    const Trip trip = trip_to(craft, goal, ship, later);
+    passage.way = trip.distance;
+    passage.wanted = craft.body(velocity);
+    passage.velocity = trip.excess + passage.wanted;
+    passage.speed_limit = goal.max_speed;
+
+    const Push push = push_along(craft, {}, {.force = trip.distance, .torque = {}});
+    const double reaction = larger(approach_ticks * craft.dt, 2 * (push.build_up + push.swing));
+    if (same && before.passing != Passing::Matching) {
+        memory.passing = before.passing;
+        memory.pass_velocity = before.pass_velocity;
+        memory.pass_time = before.pass_time - craft.dt;
+    } else {
+        schedule_passage(craft, attitude, passage, memory);
+    }
+
+    const Vec3 arm = goal.control_point ? *goal.control_point - ship.body.center_of_mass : Vec3{};
+    const Vec3 left = craft.body(point - craft.center) - arm;
+    if (memory.passing != Passing::Done) {
+        // Somewhere between half a tick ago and half a tick from now.
+        const Vec3 now = craft.body(craft.velocity) + cross(craft.rate, arm);
+        const double speed = length(now), half = 0.5 * craft.dt;
+        const double when = speed > 0 ? clamp_to(dot(left, now) / speed / speed, -half, half) : 0;
+        if (length(left - now * when) <= goal.position_tolerance) {
+            memory.passing = Passing::Done;
+        } else if (on_the_way(memory) && memory.pass_time <= 0) {
+            const bool past = dot(left, now) <= 0;
+            if (memory.passing == Passing::Following) memory.pass_time = 0;
+            if (past || memory.pass_time < -reaction) memory.passing = Passing::Missed;
+        }
+    }
+
+    if (memory.passing == Passing::Following) {
+        // Once the speed is about right the small thrusters can see to the rest.
+        const Vec3 marker = craft.body(memory.pass_velocity);
+        const double speed = length(passage.velocity);
+        const double due = dot(passage.way, passage.velocity) / speed / speed;
+        if (due > 0 && due < memory.pass_time + reaction &&
+            length(passage.velocity - marker) < 0.2 * length(marker)) {
+            const Vec3 miss = normalized(passage.way - passage.velocity * due);
+            const double able = 0.8 * push_both_ways(craft, miss, {});
+            if (miss == Vec3{} || can_pass(passage, due, true, able)) {
+                memory.passing = Passing::Hitting;
+                memory.pass_time = due;
+            }
+        }
+    }
+    if (memory.passing == Passing::Steering || memory.passing == Passing::Hitting) {
+        const auto solve = [&] {
+            // Near the end, aim for a point further on, or the smallest error would call for a
+            // jolt.
+            const bool any_velocity = memory.passing == Passing::Hitting;
+            const double time = larger(memory.pass_time, reaction);
+            Passage p = passage;
+            p.way = p.way + (any_velocity ? p.velocity : p.wanted) * (time - memory.pass_time);
+            solve_passage(p, time, any_velocity);
+            return p.acceleration;
+        };
+        passage.acceleration = solve();
+        const Wrench needed{.force = passage.acceleration * craft.mass, .torque = {}};
+        const Vec3 miss = passage.way - passage.velocity * memory.pass_time;
+        if (memory.pass_time > reaction && length(miss) > 0.5 * goal.position_tolerance &&
+            attainable_scale(craft.layout, {}, needed) < 1) {
+            // It takes more than there is. Allow more time.
+            schedule_passage(craft, attitude, passage, memory);
+            passage.acceleration = solve();
+        }
+    }
+    switch (memory.passing) {
+        case Passing::Steering:
+        case Passing::Hitting: passage.on = true; break;
+        case Passing::Following: {
+            // The marker is at the point when it is due there.
+            const Vec3 marker = memory.pass_velocity;
+            goal.target.velocity = marker;
+            goal.target.position = point - marker * memory.pass_time;
+            const Vec3 behind = left - craft.body(marker) * memory.pass_time;
+            goal.max_speed = speed_left(craft.body(marker), normalized(behind), goal.max_speed);
+            goal.position_tolerance *= 0.5;
+            break;
+        }
+        case Passing::Missed: goal.target.velocity = {}; break;
+        case Passing::Done: goal.mode = TranslationMode::Velocity; break;
+        case Passing::No:
+        case Passing::Matching: break;
+    }
+    return passage;
+}
+
+TranslationPlan steer_passage(const Craft& craft, const Passage& passage,
+                              const AttitudePlan& attitude, Memory& memory) {
+    TranslationPlan plan;
+    memory.translation_arrived = false;
+    plan.force =
+        deliver_force(craft, attitude.torque, {}, {.first = passage.acceleration}, false, {});
+    return plan;
+}
+
+// Reports on the point itself.
+void report_passage(const Passage& passage, const Memory& memory, GoalProgress& progress) {
+    if (memory.passing == Passing::No || memory.passing == Passing::Matching) return;
+    progress.arrived = memory.passing == Passing::Done;
+    if (progress.arrived) {
+        progress.time_to_go = 0;
+        return;
+    }
+    progress.error = length(passage.way);
+    progress.rate_error = length(passage.velocity - passage.wanted);
+    if (on_the_way(memory)) progress.time_to_go = larger(0, memory.pass_time);
+}
+
 // Whether the ship turns much better, about any of its axes, with its movable thrusters swung
 // round than with all of them at their nominal direction.
 bool steers_by_swivelling(const Craft& craft) {
@@ -1249,14 +1522,17 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
 
     // The ship may have to turn to get where it should go.
     Attitude heading = command.attitude;
-    const TranslationMode mode = command.translation.mode;
+    Command now = command;  // differs only while passing through a point
+    const Passage passage =
+        plan_passage(craft, command.attitude, ship, now.translation, memory, result.memory);
+    const TranslationMode mode = now.translation.mode;
     const bool automatic = command.attitude.serve_translation &&
                            (mode == TranslationMode::Velocity || mode == TranslationMode::Match ||
                             mode == TranslationMode::GoTo);
     Burn burn;
     result.memory.turning_to_burn = false;
     if (automatic) {
-        burn = plan_burn(craft, command, ship, memory, result.memory);
+        if (!passage.on) burn = plan_burn(craft, now, ship, memory, result.memory);
         if (burn.on) {
             heading = burn.attitude;
             share = burn.torque_share;
@@ -1269,14 +1545,18 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
 
     AttitudePlan attitude = plan_attitude(craft, heading, share, memory, result.memory);
     TranslationPlan translation =
-        plan_translation(craft, command.translation, ship, attitude, memory.translation_arrived,
-                         burn.on ? &burn : nullptr, result.memory);
+        passage.on
+            ? steer_passage(craft, passage, attitude, result.memory)
+            : plan_translation(craft, now.translation, ship, attitude, memory.translation_arrived,
+                               burn.on ? &burn : nullptr, result.memory);
     if (burn.on) {
         // Report on the attitude that was asked for, not the one the burn calls for.
         attitude.progress = burn.preferred;
         translation.status = Status::Ok;
         if (!translation.progress.arrived) translation.progress.time_to_go = burn.time_to_go;
     }
+
+    report_passage(passage, result.memory, translation.progress);
 
     result.desired = {.force = translation.force, .torque = attitude.torque};
     result.attitude = attitude.progress;

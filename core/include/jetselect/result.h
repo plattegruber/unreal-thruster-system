@@ -10,6 +10,17 @@
 
 namespace jetselect {
 
+// How flying through a point is coming along; part of Memory.
+enum class Passing : std::uint8_t {
+    No,
+    Matching,   // the target turned out to be moving, so match it instead
+    Steering,   // to arrive with the velocity asked for
+    Hitting,    // the same, but with whatever velocity it takes
+    Following,  // burns to catch up with a marker that will go through the point on time
+    Missed,     // too far off; go straight back to the point
+    Done,       // gone through; carry on at the velocity asked for
+};
+
 // Everything the library carries from one tick to the next. Start with Memory{}, pass
 // in the one you got back last time, and treat the contents as private.
 //
@@ -28,6 +39,10 @@ struct Memory {
     Vec3 aim_rate{};                                        // how fast it turns, rad/s
     bool attitude_arrived = false;                          // keep arrival from flickering
     bool translation_arrived = false;
+    Passing passing = Passing::No;                          // for GoToGoal::pass_through
+    Vec3 pass_point{};                                      // m, the target it was planned for
+    Vec3 pass_velocity{};                                   // m/s, of the marker
+    double pass_time = 0;                                   // s, until it is due there
 
     constexpr bool operator==(const Memory&) const = default;
 };
@@ -38,7 +53,6 @@ enum class Status : std::uint8_t {
     Underactuated,   // this layout cannot produce part of the request at any thrust
     IterationLimit,  // the solver stopped early; the output is valid but not optimal
     InvalidInput,    // see validate(); all thrusters are commanded off
-    NotImplemented,  // this part of the library does not exist yet; all thrusters off
 };
 constexpr const char* describe(Status status) {
     switch (status) {
@@ -47,7 +61,6 @@ constexpr const char* describe(Status status) {
         case Status::Underactuated: return "underactuated";
         case Status::IterationLimit: return "iteration limit";
         case Status::InvalidInput: return "invalid input";
-        case Status::NotImplemented: return "not implemented";
     }
     return "unknown";
 }

@@ -54,6 +54,7 @@ RouteStep follow(const Route& route, const GoalProgress& progress, const RouteMe
         .max_speed = waypoint.max_speed,
         .position_tolerance = waypoint.position_tolerance,
         .velocity_tolerance = waypoint.velocity_tolerance,
+        .pass_through = current != last && !(waypoint.target.velocity == Vec3{}),
     });
     return result;
 }

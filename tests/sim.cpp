@@ -299,7 +299,8 @@ std::vector<std::string> broken_rules(const Ship& ship, const StepResult& result
     }
     const Report& report = result.report;
     bool finite = is_finite(report.requested) && is_finite(report.achieved) &&
-                  is_finite(report.propellant_flow) && is_finite(result.memory.turn_axis);
+                  is_finite(report.propellant_flow) && is_finite(result.memory.turn_axis) &&
+                  is_finite(result.memory.pass_point);
     for (const ThrusterOutput& o : result.thrusters) finite = finite && finite_output(o);
     for (std::size_t i = 0; i < ship.thrusters.size(); ++i) {
         finite = finite && is_finite(result.memory.thrust[i]) &&
@@ -309,7 +310,7 @@ std::vector<std::string> broken_rules(const Ship& ship, const StepResult& result
         rules.require(false, "output is not finite");
         return rules.broken;
     }
-    if (report.status == Status::InvalidInput || report.status == Status::NotImplemented) {
+    if (report.status == Status::InvalidInput) {
         for (const ThrusterOutput& o : result.thrusters) {
             rules.require(o.force == Vec3{} && o.thrust <= 0, "firing without a valid request");
         }
@@ -319,8 +320,7 @@ std::vector<std::string> broken_rules(const Ship& ship, const StepResult& result
     // After the list changes length there is nothing to compare with.
     if (previous && previous->thrusters.size() != ship.thrusters.size()) previous = nullptr;
     // A refused tick shows every thruster off, which says nothing about where gimbals are.
-    const bool compare = !previous || (previous->report.status != Status::InvalidInput &&
-                                       previous->report.status != Status::NotImplemented);
+    const bool compare = !previous || previous->report.status != Status::InvalidInput;
     for (std::size_t i = 0; i < ship.thrusters.size(); ++i) {
         const std::string name = "thruster " + std::to_string(i) + ": ";
         const Thruster& t = ship.thrusters[i];

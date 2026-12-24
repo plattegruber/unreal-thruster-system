@@ -57,8 +57,10 @@ TEST_CASE("factories carry every field across") {
                                               .control_point = Vec3{1, 1, 1},
                                               .max_speed = 2,
                                               .position_tolerance = 3,
-                                              .velocity_tolerance = 4});
+                                              .velocity_tolerance = 4,
+                                              .pass_through = true});
     CHECK(t.mode == TranslationMode::GoTo);
+    CHECK(t.pass_through);
     CHECK(t.target == target);
     CHECK(t.control_point == Vec3{1, 1, 1});
     CHECK(t.max_speed == 2);

@@ -30,10 +30,12 @@ JETSELECT_API Command hold_station(const BodyState& other, Vec3 offset,
 // ---- Routes -----------------------------------------------------------------------
 
 struct Waypoint {
-    TargetPoint target{};                // give it a velocity to pass through without stopping
+    // Give it a velocity to pass through without stopping. The last one is matched instead, and
+    // so is any whose position moves along with its velocity from call to call.
+    TargetPoint target{};
     double max_speed = infinity;       // m/s
     double position_tolerance = 0.1;   // m
-    double velocity_tolerance = 0.01;  // m/s
+    double velocity_tolerance = 0.01;  // m/s, unless passing through
 
     constexpr bool operator==(const Waypoint&) const = default;
 };

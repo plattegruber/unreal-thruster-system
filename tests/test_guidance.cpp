@@ -88,6 +88,19 @@ TEST_CASE("a route advances on arrival and finishes at the end") {
     CHECK(r.translation.target.position == Vec3{2, 0, 0});  // keeps holding the last one
 }
 
+TEST_CASE("a route passes through waypoints that have a velocity, except the last") {
+    guidance::Route route;
+    route.waypoints.push_back({.target = {.position = {1, 0, 0}}});
+    route.waypoints.push_back({.target = {.position = {2, 0, 0}, .velocity = {3, 0, 0}}});
+    route.waypoints.push_back({.target = {.position = {3, 0, 0}, .velocity = {3, 0, 0}}});
+    guidance::RouteStep r = guidance::follow(route, {}, {});
+    CHECK_FALSE(r.translation.pass_through);
+    r = guidance::follow(route, {.arrived = true}, r.memory);
+    CHECK(r.translation.pass_through);
+    r = guidance::follow(route, {.arrived = true}, r.memory);
+    CHECK_FALSE(r.translation.pass_through);
+}
+
 TEST_CASE("an empty route is finished and asks for nothing") {
     const guidance::RouteStep r = guidance::follow({}, {}, {});
     CHECK(r.finished);

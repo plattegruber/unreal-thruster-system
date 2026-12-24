@@ -130,6 +130,9 @@ struct GoToGoal {
     double max_speed = infinity;       // m/s, relative to the target
     double position_tolerance = 0.1;   // m, for reporting arrival
     double velocity_tolerance = 0.01;  // m/s, for reporting arrival
+    // Fly through the target at the target's velocity instead of stopping there. The target
+    // stands still, and the velocity is only aimed for: arrival is about the position alone.
+    bool pass_through = false;
 };
 struct ForceGoal {
     Vec3 force{};  // N, body frame
@@ -145,6 +148,7 @@ struct Translation {
     double max_speed = infinity;
     double position_tolerance = 0.1;
     double velocity_tolerance = 0.01;
+    bool pass_through = false;
 
     // Ask for no force. Existing motion continues.
     static constexpr Translation free() { return {}; }
@@ -177,6 +181,7 @@ struct Translation {
         t.max_speed = goal.max_speed;
         t.position_tolerance = goal.position_tolerance;
         t.velocity_tolerance = goal.velocity_tolerance;
+        t.pass_through = goal.pass_through;
         return t;
     }
     // Ask for a force directly.

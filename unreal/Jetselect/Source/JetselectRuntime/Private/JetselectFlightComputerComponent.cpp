@@ -243,7 +243,6 @@ namespace
 		case jetselect::Status::Underactuated: return EJetselectStatus::Underactuated;
 		case jetselect::Status::IterationLimit: return EJetselectStatus::IterationLimit;
 		case jetselect::Status::InvalidInput: return EJetselectStatus::InvalidInput;
-		case jetselect::Status::NotImplemented: return EJetselectStatus::NotImplemented;
 		}
 		return EJetselectStatus::InvalidInput;
 	}
