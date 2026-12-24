@@ -13,6 +13,8 @@ namespace {
 // Below this share of its cap a thruster is not worth turning. It keeps still unless exact
 // thrust elsewhere calls for it, so that noise around zero does not make nozzles wave about.
 constexpr double worth_turning = 1e-5;
+// Below this share it is off, and the rest is rounding error with a direction of its own.
+constexpr double as_good_as_off = 1e-9;
 
 // One thruster. Its unknown is a vector x along the thrust, with |x| = thrust / weight in the
 // units that make effort a sum of squares, see allocate.cpp.
@@ -846,6 +848,7 @@ void steer(const Ship& ship, const Vec6& request, double dt, Steering& s) {
         Mount& t = p.mount[i];
         now[i] = in_plane(t, thrust_direction(ship.thrusters[i], s.gimbal[i]));
         reach[i] = smaller(ship.thrusters[i].gimbal.max_rate * dt, pi);
+        if (length(ideal[i]) <= as_good_as_off * t.most) ideal[i] = {};
         const double use = length(ideal[i]);
         held[i] = !(use > worth_turning * t.most) && !(t.least > 0);
         goal[i] = held[i] ? now[i] : in_plane(t, ideal[i]);
@@ -879,7 +882,8 @@ void steer(const Ship& ship, const Vec6& request, double dt, Steering& s) {
             if (planner.deliver(wanted)) {
                 exact = true;
                 for (std::size_t i = 0; i < count; ++i) {
-                    if (length(planner.result.x[i]) > 1e-9 * p.mount[i].most && moves[i]) {
+                    if (length(planner.result.x[i]) > as_good_as_off * p.mount[i].most &&
+                        moves[i]) {
                         goal[i] = in_plane(travel[i], planner.result.x[i]);
                     }
                 }

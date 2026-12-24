@@ -325,25 +325,40 @@ TEST_CASE("gimbal: a constant request settles down and stays there") {
     CHECK(late <= 1);
 }
 
-TEST_CASE("gimbal: the same at every size") {
-    for (int i = 0; i < 60; ++i) {
-        INFO("ship " << i);
-        Random random(45'000'000u + static_cast<unsigned>(i));
-        const Ship ship = any_movable_ship(random, 1);
-        const double length_factor = random.power_of_ten(-3, 3);
-        const double force_factor = random.power_of_ten(-6, 6);
-        const Ship other = scaled(ship, length_factor, force_factor / length_factor, 1);
-        Bench one{.ship = ship}, two{.ship = other};
-        for (int tick = 0; tick < 10; ++tick) {
-            const Wrench w = attainable_wrench(random, frozen(ship, any_deflection(random, ship)));
-            const Allocation a = one.ask(w, 0.1);
-            const Allocation b =
-                two.ask({w.force * force_factor, w.torque * (force_factor * length_factor)}, 0.1);
-            for (std::size_t k = 0; k < ship.thrusters.size(); ++k) {
-                CHECK(length(a.thrusters[k].gimbal - b.thrusters[k].gimbal) < 1e-3);
-                CHECK(std::abs(a.thrusters[k].throttle - b.thrusters[k].throttle) < 1e-3);
-            }
+namespace {
+
+// Asks a ship and a copy of another size for the same. `nudge` only changes the rounding.
+void compare_sizes(int number, double nudge) {
+    INFO("ship " << number << ", nudge " << nudge);
+    Random random(45'000'000u + static_cast<unsigned>(number));
+    const Ship ship = any_movable_ship(random, 1);
+    const double length_factor = random.power_of_ten(-3, 3) * (1 + nudge);
+    const double force_factor = random.power_of_ten(-6, 6) * (1 + 1.7 * nudge);
+    const Ship other = scaled(ship, length_factor, force_factor / length_factor, 1);
+    Bench one{.ship = ship}, two{.ship = other};
+    for (int tick = 0; tick < 10; ++tick) {
+        const Wrench w = attainable_wrench(random, frozen(ship, any_deflection(random, ship)));
+        const Allocation a = one.ask(w, 0.1);
+        const Allocation b =
+            two.ask({w.force * force_factor, w.torque * (force_factor * length_factor)}, 0.1);
+        for (std::size_t k = 0; k < ship.thrusters.size(); ++k) {
+            CHECK(length(a.thrusters[k].gimbal - b.thrusters[k].gimbal) < 1e-3);
+            CHECK(std::abs(a.thrusters[k].throttle - b.thrusters[k].throttle) < 1e-3);
         }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("gimbal: the same at every size") {
+    for (int i = 0; i < 60; ++i) compare_sizes(i, 0);
+}
+
+TEST_CASE("gimbal: a nozzle that is off does not turn because of rounding") {
+    // These have one that is off for a while. Rounding made that a push of 1e-16, and the nozzle
+    // turned to wherever that pointed.
+    for (const int ship : {26, 59}) {
+        for (int i = 1; i <= 40; ++i) compare_sizes(ship, 1e-13 * i);
     }
 }
 
