@@ -11,9 +11,11 @@ endif()
 FetchContent_MakeAvailable(Catch2)
 
 add_executable(jetselect_tests
+  sim.cpp
   test_api_contract.cpp
   test_guidance.cpp
   test_math.cpp
+  test_sim.cpp
   test_validate.cpp)
 target_link_libraries(jetselect_tests PRIVATE
   jetselect::jetselect jetselect_warnings Catch2::Catch2WithMain)
