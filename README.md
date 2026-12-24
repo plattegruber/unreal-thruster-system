@@ -21,8 +21,9 @@ Engine plugin later. It produces forces only: models, effects and animation are 
 ## Status
 
 `allocate`, `analyze`, `authority` and the two time estimates work for fixed thrusters.
-For now gimbals are held at their nominal direction and on/off thrusters are throttled. `control`, which turns goals into a
-force and torque, is still a stub, so `step` reports `NotImplemented` and fires nothing.
+For now gimbals are held at their nominal direction and on/off thrusters are throttled.
+`control`, which turns goals into a force and torque, is still a stub, so `step` reports
+`NotImplemented` and asks for no thrust.
 
 ## Build
 
