@@ -10,7 +10,7 @@ namespace {
 
 // Below this share of its cap a thruster is not worth turning. It keeps still unless exact
 // thrust elsewhere calls for it, so that noise around zero does not make nozzles wave about.
-constexpr double worth_turning = 1e-3;
+constexpr double worth_turning = 1e-5;
 
 // One thruster. Its unknown is a vector x along the thrust, with |x| = thrust / weight in the
 // units that make effort a sum of squares, see allocate.cpp.

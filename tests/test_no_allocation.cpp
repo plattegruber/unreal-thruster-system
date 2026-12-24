@@ -47,6 +47,8 @@ TEST_CASE("no public function allocates") {
         ship.settings.objective = static_cast<Objective>(random.below(2));
         for (Thruster& t : ship.thrusters) {
             if (random.below(4) == 0) t.min_thrust = 0.4 * t.max_thrust;
+            if (i % 3 == 1 && random.below(2) == 0) t.gimbal = Gimbal::cone(0.3, 1);
+            if (i % 3 == 2 && random.below(2) == 0) t.throttling = Throttling::OnOff;
         }
         Ship broken = ship;
         broken.body.mass = -1;

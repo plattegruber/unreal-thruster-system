@@ -62,9 +62,10 @@ struct Thruster {
     // Hard cap, N. Must be set: the default is deliberately invalid.
     double max_thrust = std::numeric_limits<double>::quiet_NaN();
     // Lowest thrust it can sustain while firing, N.
-    double min_thrust = 0;
+    double min_thrust = 0;  // ignored for on/off thrusters
     Throttling throttling = Throttling::Continuous;
-    // Fraction of max_thrust per second; infinity means it responds instantly.
+    // Fraction of max_thrust per second; infinity means it responds instantly. Ignored for
+    // on/off thrusters.
     double max_throttle_rate = infinity;
     Gimbal gimbal = Gimbal::fixed();
     // m/s. If set, outputs include propellant flow. Specific impulse x 9.80665.

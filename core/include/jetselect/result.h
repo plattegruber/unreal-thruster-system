@@ -33,8 +33,8 @@ struct Memory {
 };
 
 enum class Status : std::uint8_t {
-    Ok,              // the request was delivered in full
-    Saturated,       // thrusters are at their limits; see the fractions
+    Ok,              // the request was delivered in full, on/off thrusters taken on average
+    Saturated,       // thrusters are at their limits or still swinging round; see the fractions
     Underactuated,   // this layout cannot produce part of the request at any thrust
     IterationLimit,  // the solver stopped early; the output is valid but not optimal
     InvalidInput,    // see validate(); all thrusters are commanded off
@@ -79,9 +79,10 @@ struct GoalProgress {
 struct Report {
     Status status = Status::Ok;
     Wrench requested{};            // what the goals called for
-    Wrench achieved{};             // what the thrusters will actually produce
+    Wrench achieved{};             // what the thrusters will actually produce this tick
     double torque_fraction = 0;  // share of the requested torque delivered, 0 to 1
     double force_fraction = 0;   // share of the requested force delivered, 0 to 1
+                                 // (both count on/off thrusters at their average)
     GoalProgress attitude{};
     GoalProgress translation{};
     double propellant_flow = 0;  // kg/s, all thrusters

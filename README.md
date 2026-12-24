@@ -21,8 +21,7 @@ Engine plugin later. It produces forces only: models, effects and animation are 
 ## Status
 
 Everything declared in the headers is implemented and tested in a simulated ship, turning and
-flying to fixed, moving and spinning targets. Two things are simplified in the allocator for
-now: gimbals are held at their nominal direction, and on/off thrusters are throttled.
+flying to fixed, moving and spinning targets, with fixed, swivelling and on/off thrusters.
 [What to expect](docs/api.md#what-to-expect-from-the-controller) lists the limits.
 
 ## Build

@@ -123,7 +123,10 @@ All of these are tested, on thousands of random ships where that makes sense.
 - No exceptions, no RTTI, no memory allocation and no shared state, so the library is safe
   from any thread.
 - A `Disabled` thruster outputs zero and a `StuckOn` thruster outputs its maximum.
-- If the request is attainable, `achieved` equals `requested` to within a millionth.
+- If the request is attainable, `achieved` equals `requested` to within a millionth. With
+  on/off thrusters that goes for the average, and movable ones may first have to swing round.
+- Gimbals stay within their range and rate, and forces always use the deflection of this tick.
+- An `OnOff` thruster outputs exactly zero or `max_thrust`.
 - If it is not, `Settings::priority` decides what gives way and the report says by how much.
   A part that no thruster can produce is left out; the rest is still delivered.
 
@@ -149,8 +152,49 @@ All of these are tested, on thousands of random ships where that makes sense.
   `go_to` tolerances wider than that or it will keep correcting.
 - **Very lopsided ships**, with hundreds of times less thrust or torque one way than another, may
   fly past the target and need a second approach, most of all when they start out spinning.
+- **Ships that push themselves along when they turn**, such as one with nothing but a gimbaled
+  main engine, turn as far as they can: a single engine cannot roll the ship about its own line
+  of thrust, which is reported as `Underactuated`. They drift off while turning, so for them
+  `go_to` is best effort. Four engines on cone mounts mostly arrive. A lone engine, or engines on
+  hinges that all push the same way, do not: they circle the target within about 200 m in
+  our tests, and burn a good part of full thrust all the while. A few small fixed jets cure it.
+- **With `Attitude::hold`**, a ship that can push one way but not back may be left with some speed
+  that way, from nozzles that push while they swing round.
 - **`time_to_go`** is an estimate, and `infinity` if the ship cannot get there.
 - **If a ship cannot do all of it**, it does the part that it can and reports `Underactuated`.
+
+## Movable thrusters
+
+- Nozzles are aimed at the best answer for all thrusters together, including those that are off,
+  and stay where they are when nothing is asked of them, or next to nothing: less than a
+  hundred-thousandth of their thrust.
+- While a nozzle is still swinging round, it fires no harder than it will once it is there, and
+  the report says `Saturated` if the rest cannot make up for it.
+- The controller counts on the movable thrusters for pushing. For turning it does so only if that
+  makes the ship much stronger about some axis; otherwise big engines stay out of it.
+- A slow nozzle makes the whole ship cautious. Give it a rate that swings it round in a fraction
+  of the time the ship takes to turn.
+- With `Objective::MinimumFuel` the directions are still those of least effort; only the thrusts
+  at those directions are the cheapest.
+
+## On/off thrusters
+
+- They pulse, one tick at a time, so that the average is what a throttled thruster would give.
+  `throttle`, `force` and `achieved` are what happens this tick; `status` and the fractions
+  are about the average. Thrusters that can be throttled do the work alone if they can, and
+  otherwise take out the torque of the pulses.
+- What a pulse still owes is kept in `Memory`, never more than one pulse for long, and is dropped
+  when the thruster is no longer needed. `min_thrust` and `max_throttle_rate` do not apply.
+- **One tick at full thrust is the finest step there is.** The ship is left alone while its
+  speed is wrong by less than about half of that. It therefore drifts slowly within the
+  tolerance and gives a short push now and then instead of buzzing. It can drift out for a
+  moment, and `arrived` with it.
+- **Choose tolerances to match.** For `go_to`, a velocity tolerance of three pulses
+  (`max_thrust * dt / mass` each) works. For turns, the change of turn rate by one pulse
+  should be less than half of `sqrt(weakest angular acceleration * tolerance)`. With coarser
+  jets ships may take long to settle or not settle at all. Shorter ticks help.
+- A big on/off main engine is usually too coarse to stop with. A 10 t ship with a 300 kN one,
+  0.6 m/s per tick at 50 Hz, came to within about 10 m of its target and stayed around there.
 
 ## What to expect at the limits
 
@@ -160,12 +204,13 @@ All of these are tested, on thousands of random ships where that makes sense.
 - `min_thrust` turns allocation into a puzzle with no quick exact answer. The library finds
   a good choice of thrusters, not always the best, and sticks to it until another is clearly
   better.
-- `analyze` and `authority` ignore `min_thrust`, `max_throttle_rate` and gimbals.
+- `analyze` and `authority` ignore `min_thrust` and `max_throttle_rate`, take movable thrusters
+  at their nominal direction and on/off ones as if they could be throttled.
 
 ## Capacity
 
 `JETSELECT_MAX_THRUSTERS` (default 128) fixes the size of every list. Every file in a
 program must agree on it; the CMake cache variable of the same name takes care of that.
 
-At the default capacity `step` needs about 120 KB of stack. Lower the capacity if you call
+At the default capacity `step` needs about 210 KB of stack. Lower the capacity if you call
 it from threads with small stacks.
