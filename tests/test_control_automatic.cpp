@@ -292,6 +292,36 @@ TEST_CASE("automatic: a point beside the long axis does not keep the ship turnin
     }
 }
 
+TEST_CASE("automatic: a point on the hull gets there about as soon as the centre of mass would") {
+    // Only the engine pushes along the ship, and each turn swings the point about by more than what
+    // is left to go.
+    const Ship ship = rocket(10'000, 20'000);
+    const double turn = estimate_turn_time(ship, {1, 0, 0}, pi);
+    const Vec3 point = GENERATE(Vec3{2, 0, 6}, Vec3{0, -3, -4});
+    const bool any_heading = GENERATE(false, true);
+    CAPTURE(point, any_heading);
+    Random random(5);
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        const Vec3 place = random.vector(3, 40), facing = random.direction();
+        const BodyState start{.orientation = random.orientation(),
+                              .velocity = random.vector(0, 3)};
+        const Attitude wish = any_heading
+                                  ? Attitude::hold()
+                                  : Attitude::point({.body_axis = nose, .toward = facing});
+        Command command = go(place, wish, 0.2, 0.02);
+        const auto done = [&](double time) {
+            const Run run = sim::run(ship, start, always(command), 0.1, time);
+            CHECK(run.last.report.translation.arrived);
+            CHECK(run.last.report.attitude.arrived);
+            return std::max(run.translation.settled_at, run.attitude.settled_at);
+        };
+        const double without = done(6 * turn);
+        command.translation.control_point = point;
+        CHECK(done(without + 3 * turn) < without + 2 * turn);
+    }
+}
+
 TEST_CASE("automatic: brakes in time, also with an engine that cannot run gently") {
     const double least = GENERATE(0.1, 0.3, 0.5);
     const unsigned seed = GENERATE(3u, 7u);

@@ -1543,9 +1543,9 @@ double most_crooked(double burning, double settling) {
 double opening(double off, double crooked) { return clamp_to(2 - 2 * off / crooked, 0, 1); }
 
 // `strongest` is the strongest push there is, N. `share` of the torque is what a turn to the
-// attitude it prefers may take.
+// attitude it prefers may take. If that attitude is `optional`, there is no hurry to take it up.
 Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, Vec3 strongest,
-               double share, const Memory& before, Memory& memory) {
+               double share, bool optional, const Memory& before, Memory& memory) {
     Burn burn;
     memory.turning_to_burn = false;
     const double push = length(strongest) / craft.mass;
@@ -1581,20 +1581,14 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, Vec3 stro
     const bool there = (before.translation_arrived && !has_heading) ||
                        (length(stay.excess) <= close_enough &&
                         (!go || length(stay.distance) <= strictness * goal.position_tolerance));
-    Trip trip = stay;
-    if (!has_heading && was_on && go && goal.control_point) {
-        // It will stop in the attitude in which it brakes.
-        AttitudePlan braking;
-        const bool aimed = dot(last_aim, direct.way) < 0;
-        braking.rotation = rotation_between(nose, aimed ? last_aim : -direct.way);
-        trip = trip_to(craft, goal, ship, braking, 1);
-    }
-    const auto [way, distance, closing, sideways] = route_of(trip, go);
+    const auto [way, distance, closing, sideways] = direct;
     if (way == Vec3{}) return burn;
     // A target that speeds up takes part of the thrust just to keep up with. This is what `thrust`
     // leaves for pushing along `direction`, seen from the target.
-    const Vec3 chase = craft.body(goal.target.acceleration);
-    const bool gets_away = !(chase == Vec3{});  // whenever the engine points elsewhere
+    // So does going round with it, to keep a point on the hull in its place.
+    const Vec3 chase = has_heading ? stay.acceleration : craft.body(goal.target.acceleration);
+    // Whenever the engine points elsewhere:
+    const bool gets_away = !(goal.target.acceleration == Vec3{});
     const auto left_for = [&](Vec3 direction, double thrust) {
         const double along = dot(chase, direction);
         const double square = thrust * thrust - dot(chase, chase) + along * along;
@@ -1668,7 +1662,7 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, Vec3 stro
 
     // Do not look further if it would not even help without any turning.
     if (!was_on && !takes_less(go ? travel_time(distance, closing, onward, brake, goal.max_speed)
-                                  : length(trip.excess) / onward,
+                                  : length(stay.excess) / onward,
                                worth_it)) {
         return burn;
     }
@@ -1686,12 +1680,12 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, Vec3 stro
     };
     const Swing to_way = swing_between(craft, nose, way, before.turn_axis, max_rate);
     double with = to_way.time;
-    Vec3 aim = way, wanted{}, change = -trip.excess;  // change: of velocity, still to come
+    Vec3 aim = way, wanted{}, change = -stay.excess;  // change: of velocity, still to come
     bool finishing = false;                           // too late to change where the engine points
     bool braking = false;
     bool late = false;                                // no time left to line up carefully
     double open = 0;                                  // the engine, 0 to 1
-    double surplus = length(trip.excess);  // m/s, what the engine should take off right now
+    double surplus = length(stay.excess);  // m/s, what the engine should take off right now
     double enough = infinity;              // m/s², all that the engine should give
 
     if (go) {
@@ -1759,7 +1753,7 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, Vec3 stro
             // Without the time to line up any better it burns as it is. That leaves the part of the
             // speed that is square to the nose, for the small thrusters. Once the ship cannot turn
             // before it is there, that is the best there is, however large.
-            const double crooked = angle_from_to(nose, -trip.excess);
+            const double crooked = angle_from_to(nose, -stay.excess);
             const double lining_up =
                 to_brake.time_until(most_crooked(closing / push, to_way.settling));
             const double left = distance * closing / speed;
@@ -1794,9 +1788,9 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, Vec3 stro
         }
     } else {
         response.settling = larger(response.settling, goal.velocity_tolerance / push);
-        with += length(trip.excess) / onward;
-        finishing = length(cross(trip.excess, last_aim)) < 0.25 * goal.velocity_tolerance;
-        wanted = way * correction(length(trip.excess), onward, response,
+        with += length(stay.excess) / onward;
+        finishing = length(cross(stay.excess, last_aim)) < 0.25 * goal.velocity_tolerance;
+        wanted = way * correction(length(stay.excess), onward, response,
                                   response.settling * rate_gain / lone_rate_gain);
     }
     if (aim == Vec3{}) aim = way;
@@ -1819,11 +1813,11 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, Vec3 stro
         // There. Stop properly while the engine still points the right way, as the ship may not
         // be able to correct any drift later. But do not turn for it.
         burn.on = was_on && off < 0.3 &&
-                  dot(-trip.excess, nose) > larger(0.01 * goal.velocity_tolerance, finest);
-        wanted = trip.excess * (-lone_rate_gain / response.settling);
+                  dot(-stay.excess, nose) > larger(0.01 * goal.velocity_tolerance, finest);
+        wanted = stay.excess * (-lone_rate_gain / response.settling);
     } else {
         // Once turned, turning back early only pays if there is a heading to go back to.
-        const double patience = has_heading ? 0.8 : 0.5;
+        const double patience = optional ? 0.5 : 0.8;
         // But a burn some other way, after this one, is a new decision.
         const bool same = was_on && (braking || dot(last_aim, aim) > 0.7);
         // Getting there is what matters, so turning back afterwards does not count, unless the
@@ -1864,6 +1858,86 @@ Burn plan_burn(Craft& craft, const Command& command, const Ship& ship, Vec3 stro
         burn.demand.second = burn.demand.second - nose * dot(burn.demand.second, nose);
     }
     return burn;
+}
+
+// ---- The attitude that a trip ends in -------------------------------------------------------
+
+// With a point on the hull to bring to its place, the attitude in the end says where the centre of
+// mass has to go. Unless the order names it in full, roll included, that depends on how the ship
+// turns on the way. But if every turn moved the place to go to, and so the direction to turn to,
+// the ship could go on turning for ever. So it settles for one attitude when it first turns to
+// burn, and flies as if that were the order until it is there.
+
+constexpr Quat unsettled{0, 0, 0, 0};
+
+// Memory has it in two fields for passing through a point, while they are not in use: the time says
+// whether there is one, and the velocity which, as a rotation vector.
+bool has_room_for_end(Passing passing) {
+    return passing == Passing::No || passing == Passing::Matching;
+}
+Quat remembered_end(const Memory& memory) {
+    if (!has_room_for_end(memory.passing) || !(memory.pass_time > 0)) return unsettled;
+    return Quat::from_rotation_vector(memory.pass_velocity);
+}
+void remember_end(const Quat& end, Memory& memory) {
+    const Vec3 v{end.x, end.y, end.z};
+    memory.pass_time = end == unsettled ? 0 : 1;
+    memory.pass_velocity = normalized(v) * (2 * std::atan2(length(v), end.w));
+}
+
+// Turned the short way until `axis`, fixed to the hull, points along `toward`.
+Quat brought_to_point(const Quat& orientation, Vec3 axis, Vec3 toward) {
+    const Quat q = Quat::from_rotation_vector(rotation_between(
+                       normalized(rotate(orientation, axis)), normalized(toward))) *
+                   orientation;
+    const double scale = 1 / std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+    return {q.w * scale, q.x * scale, q.y * scale, q.z * scale};
+}
+
+// Whether the order says too little about the attitude to tell where the centre of mass will be. A
+// ship that cannot turn about every axis does not get to choose.
+bool leaves_end_open(const Craft& craft, const Attitude& wish, const Translation& goal, Vec3 arm) {
+    if (goal.mode != TranslationMode::GoTo || wish.mode == AttitudeMode::Orientation) return false;
+    const bool rolls = wish.mode == AttitudeMode::Point;
+    const double off_axis = length(rolls ? cross(normalized(wish.body_axis), arm) : arm);
+    if (4 * off_axis <= goal.position_tolerance) return false;
+    for (const Vec3 axis : {Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, 0, 1}}) {
+        for (const double way : {1.0, -1.0}) {
+            const Wrench torque{.force = {}, .torque = craft.inertia * axis * way};
+            if (!(usable_scale(craft, craft.turning, {}, torque) > 0)) return false;
+        }
+    }
+    return true;
+}
+
+// The one it has settled for, if any. The direction to point in may have changed since.
+Quat kept_end(const Attitude& wish, const Memory& before) {
+    const Quat end = remembered_end(before);
+    if (end == unsettled) return end;
+    if (!names_a_heading(wish)) return before.translation_arrived ? unsettled : end;
+    const bool done =
+        before.translation_arrived && before.attitude_arrived && !before.turning_to_burn;
+    return done ? unsettled : brought_to_point(end, wish.body_axis, wish.toward);
+}
+
+// After a trip that is long next to the hull, the attitude in which it brakes is best: that takes
+// no turning in the end, or less. `end` is the one settled for, if any, and the engine at the
+// `nose` is being turned to push along `aim`.
+Quat choose_end(const Craft& craft, const Attitude& wish, const Translation& goal, Vec3 arm,
+                Vec3 nose, Vec3 aim, Quat end) {
+    const Quat now = conjugate(craft.to_body);
+    const auto back_from = [&](const Quat& there) {
+        return craft.center + rotate(there, arm) - goal.target.position;
+    };
+    const bool first = end == unsettled, points = wish.mode == AttitudeMode::Point;
+    const Vec3 back = back_from(first ? now : end);
+    const bool far = length(back) > 3 * length(arm);
+    // From when it turns round to brake, it is clear how much it will have rolled.
+    const bool turns_round = angle_from_to(aim, back) < 0.5;
+    if (!first && (!far || (points && !turns_round))) return end;
+    if (first || turns_round) end = now;
+    for (int i = 0; i < 4 && far; ++i) end = brought_to_point(end, nose, back_from(end));
+    return points ? brought_to_point(end, wish.body_axis, wish.toward) : end;
 }
 
 // ---- Going through a point without stopping -------------------------------------------------
@@ -2225,6 +2299,9 @@ Memory usable_memory(const Memory& saved, double dt) {
         memory.pass_point = memory.pass_velocity = {};
         memory.pass_time = 0;
     }
+    if (has_room_for_end(memory.passing) && length(memory.pass_velocity) > 7) {
+        remember_end(unsettled, memory);
+    }
     return memory;
 }
 
@@ -2409,7 +2486,7 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
                            (mode == TranslationMode::Velocity || mode == TranslationMode::Match ||
                             mode == TranslationMode::GoTo);
     Burn burn;
-    bool leaning = false;
+    bool leaning = false, settled = false;
     result.memory.turning_to_burn = false;
     if (automatic) {
         if (!passage.on) {
@@ -2423,7 +2500,25 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
                                                           .max_rate = heading.max_rate});
                 result.memory.burn_direction = normalized(chase);
             }
-            burn = plan_burn(craft, now, ship, strongest, share, memory, result.memory);
+            const Vec3 middle = ship.body.center_of_mass;
+            const Vec3 arm = now.translation.control_point.value_or(middle) - middle;
+            const Attitude wish = heading;
+            const bool open = has_room_for_end(result.memory.passing) &&
+                              leaves_end_open(craft, wish, now.translation, arm);
+            Quat end = open ? kept_end(wish, memory) : unsettled;
+            settled = !(end == unsettled);
+            if (settled) {
+                heading = now.attitude = Attitude::orientation({.orientation = end,
+                                                                .max_rate = wish.max_rate,
+                                                                .tolerance = wish.tolerance});
+            }
+            burn = plan_burn(craft, now, ship, strongest, share, !names_a_heading(wish), memory,
+                             result.memory);
+            if (open && burn.on) {
+                end = choose_end(craft, wish, now.translation, arm, normalized(strongest),
+                                 result.memory.burn_direction, end);
+            }
+            if (open) remember_end(end, result.memory);
         }
         if (burn.on && !burn.waiting) {
             heading = burn.attitude;
@@ -2448,6 +2543,10 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
         attitude.progress = progress_to(craft, command.attitude, memory);
         attitude.progress.time_to_go =
             leaning ? infinity : burn.time_to_go + burn.time_to_turn_back;
+    } else if (settled) {
+        const GoalProgress asked = progress_to(craft, command.attitude, memory);
+        attitude.progress.error = asked.error;
+        attitude.progress.rate_error = asked.rate_error;
     }
     if (burn.on) {
         translation.status = Status::Ok;
@@ -2500,9 +2599,10 @@ StoppingEstimate estimate_stop(const Ship& ship, const BodyState& state, const A
             Memory memory;
             order.translation.max_speed = speed;
             order.translation.target.position = craft.center + course * (0.7 * least);
-            if (there || plan_burn(craft, order, ship, strongest, share, none, memory).on) {
-                best = engine;
-            }
+            const bool turns = plan_burn(craft, order, ship, strongest, share,
+                                         !names_a_heading(attitude), none, memory)
+                                   .on;
+            if (there || turns) best = engine;
         }
     }
     if (!(best.distance < infinity)) {

@@ -200,6 +200,10 @@ There is little to tune, and the defaults are meant to be left alone at first.
   attitude you prefer when it is done, which may be right beside the target. If the hull is long, go
   to a point more than its length away first, and fly the last stretch with a fixed attitude. The
   small thrusters steer meanwhile.
+- **With automatic and a `control_point`**, turning moves the point, so the ship settles for the
+  attitude to end in when it first turns to burn, and flies its centre of mass to where that puts it.
+  With `Attitude::point` it may roll at the end to get there. With `hold` or `free` it ends in about the
+  attitude in which it brakes, or after a short trip in the one it had at the start.
 - **While a ship turns, its main engine stays off** if what it does now would have to be undone later.
   So a heading and a speed can be ordered together.
 - **A target that keeps speeding up** may need the main engine all the time. With automatic, the
