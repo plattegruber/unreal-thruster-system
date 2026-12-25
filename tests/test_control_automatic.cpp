@@ -170,6 +170,28 @@ TEST_CASE("automatic: a new velocity with an engine that cannot run gently") {
     CHECK(late_speed(run) < 1e-6);
 }
 
+TEST_CASE("automatic: reaches the speed and the heading with an engine that cannot run gently") {
+    // Only the engine pushes along the ship, so what one tick of it does at least may be left.
+    const double engine = GENERATE(20'000.0, 300'000.0);
+    Ship ship = rocket(10'000, engine);
+    ship.thrusters[0].min_thrust = 0.3 * engine;
+    const double finest = 0.3 * engine / ship.body.mass * tick;
+    const double turn = estimate_turn_time(ship, {1, 0, 0}, pi);
+    Random random(77);
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(engine, i);
+        const Vec3 velocity = random.vector(5, 15);
+        const Attitude heading = Attitude::point({.body_axis = nose, .toward = random.direction()});
+        const Command command{
+            .attitude = Attitude::automatic({.preferred = heading}),
+            .translation = Translation::velocity({.velocity = velocity})};
+        const Run run = sim::run(ship, {.velocity = random.vector(0, 5)}, always(command), tick,
+                                 4 * turn + 15);
+        CHECK(run.last.report.attitude.arrived);
+        CHECK(late_speed(run) < std::max(finest, 0.01));
+    }
+}
+
 TEST_CASE("automatic: chases a target that keeps speeding up") {
     const Ship ship = GENERATE(0, 1) == 0 ? make_tug() : rocket();
     const Vec3 push = Vec3{1, 1, 0} * GENERATE(1.5, 5.0);
@@ -244,6 +266,30 @@ TEST_CASE("automatic: brings a point on the hull to the target") {
     CHECK(run.last.report.translation.arrived);
     CHECK(run.last.report.attitude.arrived);
     CHECK(lost(run) == 0);
+}
+
+TEST_CASE("automatic: a point beside the long axis does not keep the ship turning round") {
+    // Turning swings the point about, and nothing but the engine pushes along the ship.
+    const Ship ship = rocket(10'000, 20'000);
+    const double turn = estimate_turn_time(ship, {1, 0, 0}, pi);
+    const double speed = 0.6 * turn;
+    Random random(4);
+    for (int i = 0; i < 5; ++i) {
+        CAPTURE(i);
+        const Vec3 course = random.direction();
+        const Command command{
+            .attitude = Attitude::automatic(
+                {.preferred = Attitude::point({.body_axis = nose, .toward = course})}),
+            .translation = Translation::match({.target = {.velocity = course * speed},
+                                               .control_point = Vec3{3, 0, -3},
+                                               .velocity_tolerance = 0.001 * speed})};
+        const Quat start = random.orientation();
+        const Run run = sim::run(
+            ship, {.orientation = start, .velocity = rotate(start, nose) * speed}, always(command),
+            tick, 5 * turn);
+        CHECK(run.last.report.attitude.arrived);
+        CHECK(run.last.report.translation.arrived);
+    }
 }
 
 TEST_CASE("automatic: brakes in time, also with an engine that cannot run gently") {

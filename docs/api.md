@@ -123,7 +123,8 @@ present speed, to stop there without flying past.
 - It has some in hand. For the ships in our tests the least that would do is 0.8 to 1 times the
   estimate, and down to 0.6 with `Attitude::automatic`, as the jets brake too while the ship turns.
   Still, order the stop from 1.1 times the estimate or more, as nearer than that it can end in small
-  corrections that take long. [Known limitations](limitations.md#what-to-expect-in-flight) lists the
+  corrections that take long. From 1.7 times it if a small ship is in the middle of a turn and the stop
+  has to be quick. [Known limitations](limitations.md#what-to-expect-in-flight) lists the
   ships for which it is further out, to either side.
 - `distance` is that of the centre of mass. It is infinite, with `Status::Underactuated`, if the ship
   cannot stop, and NaN for invalid input.

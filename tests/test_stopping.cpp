@@ -173,6 +173,25 @@ TEST_CASE("stopping: turning to the preferred heading takes the engine past the 
     CHECK_FALSE(flies_past(s, estimate, 2821));
 }
 
+TEST_CASE("stopping: a spinning ship gets no odd answer as its nose passes the way to brake") {
+    const Ship tug = make_tug();
+    const double turn = estimate_turn_time(tug, {1, 0, 0}, pi);
+    const double speed = GENERATE(30.0, 100.0);
+    const double spin = GENERATE(2.0, 3.0, 4.0, 5.0) / turn;
+    CAPTURE(speed, spin);
+    double least = infinity, most = 0;
+    for (int i = -100; i <= 100; ++i) {
+        const BodyState state{.orientation = Quat::from_axis_angle({1, 0, 0}, pi + i * 0.01_deg),
+                              .velocity = ahead * speed,
+                              .angular_velocity = {spin, 0, 0}};
+        const double distance = estimate_stop(tug, state, Attitude::automatic()).distance;
+        least = std::fmin(least, distance);
+        most = std::fmax(most, distance);
+    }
+    CAPTURE(least, most);
+    CHECK(most < 1.5 * least);
+}
+
 TEST_CASE("stopping: the distance holds with other kinds of thruster") {
     Ship ship = make_tug();
     const double speed = GENERATE(10.0, 100.0);

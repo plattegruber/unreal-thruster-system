@@ -171,6 +171,56 @@ TEST_CASE("property: getting the important half exactly does not cost more of th
     CHECK(compared > 2000);
 }
 
+TEST_CASE("property: torque first holds beside an engine thousands of times stronger than the jets") {
+    // Directions as a game engine stores them, so an engine pushes a little sideways too, about as
+    // much as rounding error looks like in the solver.
+    const auto stored = [](double v) { return static_cast<double>(static_cast<float>(v)); };
+    int too_much = 0;
+    for (int i = 0; i < 6000; ++i) {
+        INFO("ship " << i);
+        Random random(31'000'000u + static_cast<unsigned>(i));
+        Ship ship{.body = {.mass = 1, .inertia = Mat3::diagonal(1, 1, 1)},
+                  .settings = {.priority = Priority::TorqueFirst}};
+        const double engine = random.power_of_ten(3, 9), size = random.power_of_ten(0.7, 5);
+        const double width = size * random.between(0.1, 0.4);
+        const Quat angle = random.orientation();
+        const auto add = [&](Vec3 position, Vec3 way, double thrust) {
+            const Vec3 world = rotate(angle, way);
+            const Vec3 rounded{stored(world.x), stored(world.y), stored(world.z)};
+            ship.thrusters.push_back({.position = position,
+                                      .direction = normalized(rotate(conjugate(angle), rounded)),
+                                      .max_thrust = thrust});
+        };
+        add({0, 0, -size / 2}, {0, 0, 1}, engine);
+        const double jet = engine * random.power_of_ten(-4, -3);
+        for (const double end : {-size / 2, size / 2}) {
+            for (const double side : {-width / 2, width / 2}) {
+                for (const double way : {-1.0, 1.0}) {
+                    add({side, 0, end}, {way, 0, 0}, jet);
+                    add({0, side, end}, {0, way, 0}, jet);
+                    add({side, 0, end}, {0, way, 0}, jet);
+                }
+            }
+        }
+        const double brakes = engine * random.between(0.05, 0.5);
+        for (const double side : {-width / 2, width / 2}) add({0, side, size / 2}, {0, 0, -1}, brakes);
+        ship.body.center_of_mass = {width * random.between(-0.1, 0.1), 0,
+                                    size * random.between(-0.3, 0.3)};
+
+        const Vec3 turn = random.direction();
+        const double most = authority(ship, {.force = {}, .torque = turn}).scale;
+        const Wrench request{
+            .force = Vec3{random.between(-0.3, 0.3), random.between(-0.3, 0.3),
+                          random.below(2) ? 1.0 : -1.0} *
+                     (engine * random.between(0, 3)),
+            .torque = turn * (most * random.between(0, 1))};
+        const Allocation a = allocate(ship, request, {}, dt);
+        too_much += a.status == Status::Saturated;
+        EXPECT(length(a.achieved.torque - request.torque) <= 1e-3 * most);
+    }
+    CHECK(too_much > 3000);
+}
+
 TEST_CASE("property: balanced keeps the proportions when the request points somewhere possible") {
     int scaled = 0;
     for (int i = 0; i < 3000; ++i) {

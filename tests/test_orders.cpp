@@ -152,3 +152,79 @@ TEST_CASE("orders: a new order may come half-way through the last") {
         CHECK(run.last.report.attitude.arrived);
     }
 }
+
+TEST_CASE("orders: a stop far ahead is not mistaken for the speed that was just reached") {
+    // Tail first, so the main engine could brake right away.
+    const bool automatic = GENERATE(false, true);
+    const double cruise = GENERATE(20.0, 100.0);
+    CAPTURE(automatic, cruise);
+    const Ship ship = make_tug();
+    const double dt = 1.0 / 60;
+    BodyState state = cruising({0, 0, 1}, cruise);
+    state.orientation = Quat::from_axis_angle({1, 0, 0}, pi);
+    const Attitude attitude = automatic ? Attitude::automatic() : Attitude::hold();
+    const Command cruise_on{attitude, Translation::velocity({.velocity = state.velocity})};
+    Memory memory;
+    for (int i = 0; i < 30; ++i) memory = step(ship, state, cruise_on, memory, dt).memory;
+
+    const double distance = 60 * cruise;
+    const Command stop{attitude, Translation::go_to({.target = {.position = {0, 0, distance}},
+                                                     .max_speed = cruise})};
+    const StepResult first = step(ship, state, stop, memory, dt);
+    const StepResult fresh = step(ship, state, stop, {}, dt);
+    CHECK(first.report.status == Status::Ok);
+    CHECK_FALSE(first.report.translation.arrived);
+    CHECK(first.thrusters[0].throttle == 0);
+    CHECK(first.report.translation.time_to_go > 55);
+    CHECK(first.report.translation.time_to_go ==
+          Catch::Approx(fresh.report.translation.time_to_go));
+}
+
+TEST_CASE("orders: with room ahead, a stop ordered in mid-turn waits until the engine points back") {
+    // A freighter of 196 m whose jets only push sideways. It turns at more than its usual rate.
+    const double mass = 2.47e8, half = 98;
+    Ship ship{.body = {.mass = mass, .inertia = Mat3::diagonal(8.37e11, 9.38e11, 2.01e11)}};
+    ship.thrusters.push_back(
+        {.position = {0, 0, -half}, .direction = {0, 0, 1}, .max_thrust = 3.61e8});
+    const auto jet = [&](Vec3 position, Vec3 direction) {
+        ship.thrusters.push_back(
+            {.position = position, .direction = direction, .max_thrust = 2.79e6});
+    };
+    for (const double end : {-half, half}) {
+        for (const double way : {-1.0, 1.0}) {
+            for (const double side : {-1.0, 1.0}) {
+                jet({side * 43, 0, end}, {way, 0, 0});
+                jet({side * 43, 0, end}, {0, way, 0});
+                jet({0, side * 24.5, end}, {0, way, 0});
+            }
+        }
+    }
+    const Vec3 velocity{-20.13, 29.62, 18.62};
+    const double cruise = length(velocity), distance = 5760;
+    const BodyState start{
+        .orientation = {-0.156184, -0.826146, 0.524814, -0.132890},
+        .velocity = velocity,
+        .angular_velocity = {-0.00224, 0.05304, -0.03595}};
+    const Quat heading{-0.612296, 0.636972, 0.356128, -0.304193};
+    const Attitude attitude = Attitude::automatic(
+        {.preferred = Attitude::orientation({.orientation = heading})});
+    const StoppingEstimate estimate = estimate_stop(ship, start, attitude);
+    REQUIRE(estimate.distance < distance / 1.4);
+
+    const Command stop{
+        attitude, Translation::go_to({.target = {.position = velocity * (distance / cruise)},
+                                      .max_speed = cruise,
+                                      .position_tolerance = 0.2,
+                                      .velocity_tolerance = 0.04})};
+    const double planned = estimate.time + (distance - estimate.distance) / cruise;
+    const Run run = sim::run(ship, start, always(stop), 0.2, 2 * planned);
+    double most_crooked = 0;
+    for (const Sample& s : run.samples) {
+        const double burn = length(s.report.achieved.force) / mass;
+        if (burn < 0.7 || length(s.state.velocity) < 0.5 * cruise) continue;
+        const double facing = -dot(rotate(s.state.orientation, nose), velocity) / cruise;
+        most_crooked = std::max(most_crooked, std::acos(std::min(facing, 1.0)));
+    }
+    CHECK(most_crooked < 0.35);
+    CHECK(run.translation.reported_arrival_at < 1.35 * planned);
+}

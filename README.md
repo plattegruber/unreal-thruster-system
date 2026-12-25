@@ -54,7 +54,7 @@ ordered together: it does not fire the main engine before that helps.
 | This heading, this speed | `Attitude::point` + `Translation::velocity` | `PointAxisAlong` + `SetTargetVelocity` |
 | Slow down | `Translation::velocity`, with less | `SetTargetVelocity` |
 | Stop as soon as you can | `Translation::velocity`, with zero | `SetTargetVelocity` |
-| Stop at that point | `Translation::go_to` | `GoTo` |
+| Stop at that point | `Translation::go_to` | `GoTo`, or `GoToComponent` if it moves |
 | Bring this hatch to that port | `Translation::go_to` with a `control_point` | `GoToComponent` |
 | To know how far a stop would take | `estimate_stop` | `GetStoppingDistance` |
 

@@ -76,6 +76,9 @@ What remains:
 
 - **Main engine with a minimum thrust:** ships that flip to brake may overshoot. Of 60 trips of
   100 m to 3 km, 1 or 2 went 5 to 13 m too far, depending on the minimum.
+  At a velocity order it leaves up to what one tick at its minimum does, unless jets can push fore and
+  aft. The ship then takes up its heading all the same, but only says `arrived` if that is within the
+  tolerance.
 - **Thrusters with a minimum thrust and `Priority::Balanced`:** picking which ones to run is a good
   guess. For 1 of 400 random requests to the tug it picked none, although some could have helped.
 - **On/off main engine:** too coarse to stop with. About a quarter of our test flights failed, and
@@ -118,7 +121,12 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
   precision. With automatic, 8 of 1800 stops went more than 1 % of the distance past, all but one of them
   by ships that were spinning when ordered to stop. The worst was 17 %. Closer than 1.1 times, many take
   two to eight times as long as needed, because they have to put the rest right with small jets. This is
-  most common for a small, slow ship that points nearly the right way already. Outside those:
+  most common for a small, slow ship that points nearly the right way already. **A small ship that is
+  told to stop in the middle of a turn** can be that slow from a little farther too. Of 30 such stops with
+  the tug at 100 m/s, 8 took over 1.4 times as long as needed when ordered at 1.1 times the estimate, up
+  to 3.6 times, 1 when ordered at 1.3 times, and none at 1.7 or 2.5 times. A 30 km hull at 20 m/s was
+  over 1.4 times in 6 of 30 at 1.1 times the estimate and in 5 at 1.3, and at worst 1.7 times. All of them stopped at
+  the point. For a quick stop from a turn, order it from 1.7 times. Outside those:
   - **Ships that spin fast when ordered to stop with their nose held.** The torque to stop the spin can
     take all the jets, and then nothing is left to brake with. Of 600 with random spins, 12 went more
     than 1 % past, two of them by about 70 % of the distance: a 5 km hull by 74 m, and a 60 km hull by 48

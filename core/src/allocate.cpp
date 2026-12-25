@@ -405,6 +405,21 @@ void take_simplex_solution(const Bounds& bounds, const LinearResult& found, std:
     }
 }
 
+// The simplex leaves out what looks like rounding error in the directions of the thrusters. If jets
+// are thousands of times weaker than an engine, now and then that is a good part of what they do.
+bool delivers(const Job& job, const Vec6& target, const Values& x) {
+    constexpr double close = 1e-5;
+    const Vec6 given = wrench_of(job, x);
+    double goal = 0, error = 0;
+    for (std::size_t r = 0; r < 6; ++r) {
+        if (!(job.gram[r][r] > 0)) continue;
+        const double unit = 1 / std::sqrt(job.gram[r][r]);
+        goal = larger(goal, unit * std::abs(target[r]));
+        error = larger(error, unit * std::abs(target[r] - given[r]));
+    }
+    return error <= close * goal;
+}
+
 // Least effort for exactly `target`, if it is attainable at all. When that is not settled
 // quickly, the simplex says whether to go on trying. Its own answer is good too, just not the
 // one of least effort.
@@ -414,10 +429,9 @@ bool reach(Job& job, const Bounds& bounds, const Vec6& target, bool guess_set,
     LinearProgram lp;
     LinearResult found;
     if (!solve_by_simplex(job, bounds, target, lp, found)) return false;
-    if (!least_effort(job, bounds, target, true, solution)) {
-        take_simplex_solution(bounds, found, lp.count, solution);
-    }
-    return true;
+    if (least_effort(job, bounds, target, true, solution)) return true;
+    take_simplex_solution(bounds, found, lp.count, solution);
+    return delivers(job, target, solution.x);
 }
 
 // Same wrench, fewest newtons. Among equally cheap answers, the one with least effort.
@@ -436,6 +450,7 @@ void make_cheapest(Job& job, const Bounds& bounds, const Vec6& target, Solution&
     Solution cheaper;
     if (!found.optimal || !least_effort(job, narrowed, target, false, cheaper)) {
         take_simplex_solution(bounds, found, lp.count, cheaper);
+        if (!delivers(job, target, cheaper.x)) return;
     }
     if (total_thrust(job, cheaper.x) <= total_thrust(job, solution.x)) solution = cheaper;
 }

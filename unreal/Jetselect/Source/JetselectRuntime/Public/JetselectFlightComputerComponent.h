@@ -189,7 +189,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Translation")
 	void MatchVelocityWith(USceneComponent* Target);
 
-	/** Fly the centre of mass to a place in the world and stop there. MaxSpeed 0 means no limit.
+	/** Fly the centre of mass to a place in the world and stop there, also if the ReferenceFrame moves.
+	 *  To stop at a place that moves with it, use GoToComponent on it, or SetCommand with
+	 *  bLocationMovesWithFrame. MaxSpeed 0 means no limit.
 	 *  Loading cargo moves the centre of mass, see GoToComponent. */
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Translation")
 	void GoTo(FVector WorldLocation, double MaxSpeed = 0);
@@ -230,7 +232,9 @@ public:
 
 	// ---- Telemetry ----
 
-	/** How the current orders are going, as of the last physics step. */
+	/** How the current orders are going, as of the last physics step. With async physics it takes a few
+	 *  ticks until that knows of a new order. Until then nothing counts as reached and the times are
+	 *  unknown, but the errors, the forces and the status are still those of the old one. */
 	UFUNCTION(BlueprintPure, Category = "Jetselect|Telemetry")
 	FJetselectReport GetReport() const { return Report; }
 
@@ -242,7 +246,9 @@ public:
 	/** If the ship were told now to stop at a point ahead, with the attitude orders and bTurnToBurn as
 	 *  they are: how far away that point has to be, in cm, for the ship not to fly past it. Measured
 	 *  along its direction of travel, relative to the reference frame. Order GoTo, with MaxSpeed at
-	 *  the present speed, when the point is still 1.1 times this far away. -1 if the ship cannot stop. */
+	 *  the present speed, when the point is still 1.1 times this far away. If the reference frame moves,
+	 *  the point has to move with it, so order that stop with GoToComponent, or with SetCommand and
+	 *  bLocationMovesWithFrame. -1 if the ship cannot stop. */
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Telemetry")
 	double GetStoppingDistance() const;
 

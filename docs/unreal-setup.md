@@ -120,12 +120,15 @@ For a nozzle that swivels, attach its mesh to the thruster component, and set th
 
 - **Async physics** (Project Settings, Physics, Tick Physics Async) is supported either way.
   With it on, the flight computer runs at the fixed physics rate, which gives the most even
-  results. A rate of 60 Hz or more is sensible for small, quick ships.
+  results. A rate of 60 Hz or more is sensible for small, quick ships. **Do not turn on Substepping
+  together with it**, and keep **Async Fixed Time Step Size** no longer than **Max Physics Delta Time**.
+  Otherwise Unreal moves everything by only part of each step, with its default settings by half, and
+  ships fly that much too slowly. `CheckSetup` says so. This comes from reading the engine's source.
 - **Fast-forward and low frame rates.** Unreal gives physics at most **Max Physics Delta Time** per
   frame, 1/30 s by default. The rest of the frame's game time is dropped, so with time
   dilation ships fly slower than the game clock says. Raise it in Project Settings, Physics (1 s at most),
   for example to 0.35 s for 20 times at 60 frames a second. Large ships can take steps that long.
-  Small, quick ones cannot, so turn on **Substepping** for them. The limit is then
+  Small, quick ones cannot, so turn on **Substepping** for them, without async physics. The limit is then
   **Max Substep Delta Time** x **Max Substeps** (16 at most) instead. This comes from reading the engine's source.
 - **Your own gravity.** The plugin turns off Unreal's gravity on the ship. If your sim applies
   its own, keep doing that, with `AddForce` before the physics step. If the thrusters should counter it,

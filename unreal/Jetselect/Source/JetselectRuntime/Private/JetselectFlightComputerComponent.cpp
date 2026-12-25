@@ -11,6 +11,7 @@
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "Physics/PhysicsInterfaceCore.h"
 #include "PhysicsEngine/BodyInstance.h"
+#include "PhysicsEngine/PhysicsSettings.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 
 #include "JetselectSimCallback.h"
@@ -365,6 +366,15 @@ namespace
 		return Out;
 	}
 
+	/** After a new order, what the physics thread last said about arriving was about the old one. */
+	void ForgetProgress(FJetselectReport& Report)
+	{
+		Report.bAttitudeReached = false;
+		Report.bTranslationReached = false;
+		Report.TimeToTurn = -1;
+		Report.TimeToArrive = -1;
+	}
+
 	/** Raw pushes and an idle order never arrive anywhere. */
 	bool HasArrived(const FJetselectCommand& Command, const jetselect::Report& Report)
 	{
@@ -502,6 +512,7 @@ void UJetselectFlightComputerComponent::OnRep_Command()
 {
 	++Flight->CommandSerial;
 	Flight->bArrivalReported = false;
+	ForgetProgress(Report);
 }
 
 void UJetselectFlightComputerComponent::BeginPlay()
@@ -822,6 +833,14 @@ TArray<FString> UJetselectFlightComputerComponent::CheckSetup()
 		{
 			Problems.Add(TEXT("The body can fall asleep, which stops slow drifting. Call ConfigureBodyForSpace."));
 		}
+	}
+
+	// Chaos moves things by one substep per async step, and by no more than this.
+	const UPhysicsSettings& Physics = *UPhysicsSettings::Get();
+	const float LongestStep = Physics.bSubstepping ? Physics.MaxSubstepDeltaTime : Physics.MaxPhysicsDeltaTime;
+	if (Physics.bTickPhysicsAsync && LongestStep > 0 && Physics.AsyncFixedTimeStepSize > LongestStep)
+	{
+		Problems.Add(TEXT("Async physics steps are longer than Unreal moves things in one of them, so ships will fly too slowly. Turn off Substepping, and keep Async Fixed Time Step Size within Max Physics Delta Time."));
 	}
 
 	TArray<UJetselectThrusterComponent*> Found;
@@ -1161,6 +1180,7 @@ void UJetselectFlightComputerComponent::ReadOutputs()
 {
 	FJetselectFlight& F = *Flight;
 	bool bNew = false;
+	bool bOldOrder = false;
 	bool bArrived = false;
 	while (const auto Output = F.Callback->PopOutputData_External())
 	{
@@ -1171,7 +1191,8 @@ void UJetselectFlightComputerComponent::ReadOutputs()
 		}
 		F.Result = Output->Result;
 		bNew = true;
-		if (Output->CommandSerial == F.CommandSerial && !F.bArrivalReported && HasArrived(Command, Output->Result.report))
+		bOldOrder = Output->CommandSerial != F.CommandSerial;
+		if (!bOldOrder && !F.bArrivalReported && HasArrived(Command, Output->Result.report))
 		{
 			F.bArrivalReported = true;
 			bArrived = true;
@@ -1186,6 +1207,10 @@ void UJetselectFlightComputerComponent::ReadOutputs()
 	{
 		F.bShowingOutputs = true;
 		Report = MakeReport(F.Result.report);
+		if (bOldOrder)
+		{
+			ForgetProgress(Report);
+		}
 		const int32 Count = FMath::Min(F.Slots.Num(), static_cast<int32>(F.Result.thrusters.size()));
 		for (int32 Index = 0; Index < Count; ++Index)
 		{

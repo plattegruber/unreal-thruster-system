@@ -59,7 +59,7 @@ An order stays in force until it is replaced. Attitude and translation are indep
 | `FreeTranslation` | No force. Motion continues. |
 | `SetTargetVelocity(WorldVelocity)` | Travel at a velocity. Zero stops the ship. |
 | `MatchVelocityWith(Target)` | Match a component, including what its body's spin adds |
-| `GoTo(WorldLocation, MaxSpeed)` | Go to a place and stop there |
+| `GoTo(WorldLocation, MaxSpeed)` | Go to a place in the world and stop there, also if the `ReferenceFrame` moves |
 | `GoToComponent(Target, MyControlPoint, MaxSpeed, Offset)` | Bring a part of the ship to a component and match its motion |
 
 | Both | |
@@ -80,7 +80,9 @@ force under a later `GoTo` or `SetTargetVelocity`, so send zeros first. The ship
 ### Telemetry
 
 - `GetReport`: status, requested and achieved force and torque, the share delivered, distance,
-  angle, speed error, estimated time to go, propellant flow.
+  angle, speed error, estimated time to go, propellant flow. With async physics it takes a few ticks
+  until a new order shows in it. Until then nothing counts as reached and the times to go are -1, but the
+  rest is still about the old order.
 - `GetLayoutReport`: the largest force, torque and acceleration along each axis, and a list of
   problems in words. Only the thrusters that are still on the ship's body count. It can be slow
   for ships with many thrusters, see Costs below.
@@ -89,6 +91,8 @@ force under a later `GoTo` or `SetTargetVelocity`, so send zeros first. The ship
   present attitude order, `bTurnToBurn` and `MaxTurnRate`, and measures relative to the `ReferenceFrame`.
   -1 if the ship cannot stop, or has no body, so check for that before you compare it with a distance. Use
   it to warn the player, or to order the stop when the time has come: at 1.1 times this distance or more.
+  If the `ReferenceFrame` moves, the point has to move with it: order that stop with `GoToComponent` on it
+  and an `Offset`, or with `SetCommand` and `bLocationMovesWithFrame`. `GoTo` stops in the world instead.
   Some ships need more still, see [known limitations](limitations.md#what-to-expect-in-flight).
 - `GetThrusters`: the thrusters in use.
 - `OnArrived`: once per order, when all its goals are reached.

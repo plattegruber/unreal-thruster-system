@@ -275,13 +275,18 @@ TEST_CASE("The stopping distance holds, also in a moving reference frame") {
         CHECK(stopping_estimate(g.ship, read_body(g.body), order, {}, frame).distance == turning);
     }
 
-    order.translation = TranslationOrder::GoToPlace;
     const BodyReading start = read_body(g.body);
     const Vec3 center =
         start.state.position + rotate(start.state.orientation, start.mass.center_of_mass);
-    for (const double share : {0.75, 1.02}) {
+    struct Case {
+        double share;
+        bool component;  // told to go to the station with an offset, and not to a place beside it
+    };
+    for (const auto& [share, component] : {Case{0.75, false}, Case{1.02, false}, Case{1.02, true}}) {
         const Vec3 place = center + course * (turning * share) - frame.position;
+        order.translation = component ? TranslationOrder::GoToTarget : TranslationOrder::GoToPlace;
         order.place = {.position = place, .in_frame = true};
+        order.offset = place;
         fake::Body body = g.body;
         FlightMemory flight;
         const double dt = 1.0 / 30;
@@ -289,7 +294,13 @@ TEST_CASE("The stopping distance holds, also in a moving reference frame") {
         for (int i = 0; i * dt < turning; ++i) {
             Frame now = frame;
             now.position = frame.position + frame.velocity * (i * dt);
-            fly_body<fake::DVector, fake::DQuat>(flight, body, g.ship, order, {}, now, dt, true);
+            Targets targets;
+            if (component) {
+                targets.translation = Target{
+                    .body = {.position = now.position, .velocity = now.velocity}};
+            }
+            fly_body<fake::DVector, fake::DQuat>(flight, body, g.ship, order, targets, now, dt,
+                                                 true);
             const BodyReading reading = read_body(body);
             const Vec3 middle = reading.state.position +
                                 rotate(reading.state.orientation, reading.mass.center_of_mass);
@@ -297,7 +308,7 @@ TEST_CASE("The stopping distance holds, also in a moving reference frame") {
             if (past > order.position_tolerance || flight.result.report.translation.arrived) break;
             body.advance(dt);
         }
-        CAPTURE(share, past);
+        CAPTURE(share, component, past);
         CHECK((past > order.position_tolerance) == (share < 1));
     }
 }
