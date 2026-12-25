@@ -36,7 +36,9 @@ so animating the component does not move the force. `RefreshThrusters` reads the
 
 It finds the thrusters on its actor and on actors attached to it, except those that have a
 flight computer of their own. It reads mass, centre of mass and inertia from the body on every
-physics step, so burning fuel or welding on cargo needs no extra call.
+physics step, so burning fuel or welding on cargo needs no extra call. But cargo moves the centre of
+mass, and that is what `GoTo` and `HoldStation` keep in place: the hull slides along. To load a
+parked ship, use `GoToComponent` with a `MyControlPoint` on the hull.
 
 ### Orders
 
@@ -94,9 +96,9 @@ speed. Without it the stick sets a push, and the ship drifts when it is released
 | `bApplyForces` | Clear it to get outputs only, and push the body yourself |
 | `bConfigureBodyForSpace` | Run `ConfigureBodyForSpace` when play begins. On by default. |
 | `Priority`, `Objective`, `AuthorityMargin` | See `Settings` in [api.md](api.md) |
-| `bTurnToBurn` | The ship may turn by itself to use a stronger engine |
+| `bTurnToBurn` | The ship may turn by itself to use a stronger engine. Off by default. **Turn it on for ships with one big engine**: without it they brake on their small jets, which can take 40 times as long. |
 | `ReferenceFrame` | Velocities are measured relative to this actor, or its centre of mass if it is simulating. If it is destroyed, they are relative to the world again. |
-| `ExternalAcceleration` | cm/s², what your own gravity does to the ship, to be countered |
+| `ExternalAcceleration` | cm/s², what your own gravity does to the ship but not to what it flies to. The thrusters counter it. Forces on the body that are not mentioned here are taken to pull at the target too. |
 | `MaxTurnRate`, `AngleTolerance`, `PositionTolerance`, `VelocityTolerance` | Limits, and what counts as arrived |
 | `PilotMaxSpeed`, `PilotMaxTurnRate`, `bPilotFlightAssist` | For `SetPilotInput` |
 | `bDrawForces`, `DrawScale` | Debug drawing |
@@ -132,6 +134,8 @@ axis, with warnings in yellow.
   more than half a second at rest its velocity is known from the second move on, so a target that
   is moved less often than twice a second always looks as if it stands still. In
   fast-forward, three frames are allowed if that is longer. The same goes for `ReferenceFrame`.
+  A port that is fixed to a moved station is seen as part of it, so that it can turn with it, as
+  long as nothing in between moves and it is not attached to a socket.
 - **Units** are converted in one file, `JetselectUnits.h`: 1 N is 100 Unreal force units, 1 N m
   is 10,000 torque units and 1 kg m² is 10,000 kg cm².
 - **No handedness conversion.** Unreal's axes are left-handed, but only drawings care. The

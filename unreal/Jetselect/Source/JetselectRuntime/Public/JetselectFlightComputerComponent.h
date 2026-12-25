@@ -72,7 +72,8 @@ public:
 	double AuthorityMargin = 0.8;
 
 	/** Let the ship turn by itself when that helps the journey, for example to aim a main engine.
-	 *  The attitude order is followed the rest of the time. */
+	 *  The attitude order is followed the rest of the time. Turn this on for a ship with one big
+	 *  engine, or it will brake on its small jets alone. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jetselect")
 	bool bTurnToBurn = false;
 
@@ -82,8 +83,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jetselect")
 	TObjectPtr<AActor> ReferenceFrame = nullptr;
 
-	/** cm/s^2, world axes. If your game pulls on the ship, for example with its own gravity, put the
-	 *  acceleration here and the thrusters will work against it. Nothing here applies it. */
+	/** cm/s^2, world axes. If your game pulls on the ship but not on what it flies to, for example
+	 *  with its own gravity, put the acceleration here and the thrusters will work against it.
+	 *  Nothing here applies it. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jetselect")
 	FVector ExternalAcceleration = FVector(0, 0, 0);
 
@@ -185,12 +187,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Translation")
 	void MatchVelocityWith(USceneComponent* Target);
 
-	/** Fly the centre of mass to a place in the world and stop there. MaxSpeed 0 means no limit. */
+	/** Fly the centre of mass to a place in the world and stop there. MaxSpeed 0 means no limit.
+	 *  Loading cargo moves the centre of mass, see GoToComponent. */
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Translation")
 	void GoTo(FVector WorldLocation, double MaxSpeed = 0);
 
 	/** Bring a part of this ship to a component and match its motion. Leave MyControlPoint empty to
-	 *  use the centre of mass. The offset is in the target's own frame. */
+	 *  use the centre of mass, but set it if the ship takes on cargo there, or the hull will move. The
+	 *  offset is in the target's own frame. */
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Translation", meta = (AdvancedDisplay = "Offset"))
 	void GoToComponent(USceneComponent* Target, USceneComponent* MyControlPoint = nullptr, double MaxSpeed = 0, FVector Offset = FVector::ZeroVector);
 
@@ -200,7 +204,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Orders")
 	void Coast();
 
-	/** Keep a fixed place and rotation relative to another actor's root, turning with it. */
+	/** Keep the centre of mass at a fixed place relative to another actor's root, and the ship at a
+	 *  fixed rotation, turning with it. */
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Orders")
 	void HoldStation(AActor* Target, FVector Offset, FRotator RelativeRotation, double MaxSpeed = 0);
 

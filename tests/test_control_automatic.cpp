@@ -429,6 +429,39 @@ TEST_CASE("automatic: random ships that may face any way", "[random]") {
     CHECK(lost(run) == 0);
 }
 
+TEST_CASE("automatic: time_to_go counts on the last turn being a slow one") {
+    // A 10 km hull brings its bow to a point. That is only there once the ship has turned back,
+    // which with ForceFirst takes a quarter of the torque.
+    const double length = 1e4, width = 2e3, mass = 2700 * length * width * width;
+    const double across = mass * (length * length + width * width) / 12;
+    Ship ship = box_ship(mass, {width / 2, width / 2, length / 2}, mass * 3e-4 / 4,
+                         Mat3::diagonal(across, across, mass * width * width / 6));
+    ship.thrusters.push_back(
+        {.position = {0, 0, -length / 2}, .direction = {0, 0, 1}, .max_thrust = mass * 5e-3});
+    ship.settings.priority = GENERATE(Priority::TorqueFirst, Priority::ForceFirst);
+    CAPTURE(static_cast<int>(ship.settings.priority));
+
+    BodyState start{};
+    start.velocity = {0, 0, 20};
+    const Command command{
+        .attitude = Attitude::automatic({.preferred = Attitude::orientation({})}),
+        .translation = Translation::go_to({.target = {.position = {0, 0, 3e5}},
+                                           .control_point = Vec3{0, 0, length / 2},
+                                           .max_speed = 20,
+                                           .position_tolerance = 10,
+                                           .velocity_tolerance = 0.02})};
+    const Run run = sim::run(ship, start, always(command), 10, 40'000);
+    const double there = run.translation.reported_arrival_at;
+    REQUIRE(there < 40'000);
+    double worst = 0;
+    for (const Sample& s : run.samples) {
+        if (s.time >= there) break;
+        worst = std::fmax(
+            worst, std::abs(s.report.translation.time_to_go - (there - s.time)) / there);
+    }
+    CHECK(worst < 0.15);
+}
+
 TEST_CASE("automatic: random ships that depend on their main engine", "[random]") {
     const std::uint64_t seed = GENERATE(range(43'000'000u, 43'000'040u));
     INFO("seed " << seed);

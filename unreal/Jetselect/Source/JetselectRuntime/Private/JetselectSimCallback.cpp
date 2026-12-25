@@ -18,7 +18,7 @@ namespace
 		return State == Chaos::EObjectStateType::Dynamic || State == Chaos::EObjectStateType::Sleeping ? Body : nullptr;
 	}
 
-	std::optional<Target> Resolve(const FJetselectTracked& Tracked, double Time, double Dt, SpinWatch& Watch)
+	std::optional<Target> Resolve(const FJetselectTracked& Tracked, double Time, double Dt, jetselect::Vec3 Fall, SpinWatch& Watch)
 	{
 		if (!Tracked.bValid)
 		{
@@ -44,13 +44,14 @@ namespace
 		else
 		{
 			Result.body = carried_forward(Tracked.Sampled, Time - Tracked.SampleTime);
+			Result.body.velocity = Result.body.velocity - Fall;
 		}
 		return Result;
 	}
 
-	Frame ResolveFrame(const FJetselectTracked& Tracked, double Time, double Dt, SpinWatch& Watch)
+	Frame ResolveFrame(const FJetselectTracked& Tracked, double Time, double Dt, jetselect::Vec3 Fall, SpinWatch& Watch)
 	{
-		const std::optional<Target> Found = Resolve(Tracked, Time, Dt, Watch);
+		const std::optional<Target> Found = Resolve(Tracked, Time, Dt, Fall, Watch);
 		return Found ? frame_of(*Found) : Frame();
 	}
 }
@@ -84,10 +85,11 @@ void FJetselectSimCallback::OnPreSimulate_Internal()
 	}
 
 	const double Time = GetSimTime_Internal();
+	const jetselect::Vec3 Fall = shared_fall(*Body, Input->Order, Dt);
 	Targets Seen;
-	Seen.attitude = Resolve(Input->AttitudeTarget, Time, Dt, AttitudeSpin);
-	Seen.translation = Resolve(Input->TranslationTarget, Time, Dt, TranslationSpin);
-	const Frame Around = ResolveFrame(Input->Frame, Time, Dt, FrameSpin);
+	Seen.attitude = Resolve(Input->AttitudeTarget, Time, Dt, Fall, AttitudeSpin);
+	Seen.translation = Resolve(Input->TranslationTarget, Time, Dt, Fall, TranslationSpin);
+	const Frame Around = ResolveFrame(Input->Frame, Time, Dt, Fall, FrameSpin);
 	fly_body<Chaos::FVec3, FQuat>(Flight, *Body, Input->Ship, Input->Order, Seen, Around, Dt, Input->bApply);
 
 	FJetselectSimOutput& Output = GetProducerOutputData_Internal();

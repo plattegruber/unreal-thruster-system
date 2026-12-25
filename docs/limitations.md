@@ -17,6 +17,8 @@ commit.
    the orbital speed to the world simulator.
 5. **Engines that cannot throttle down stop badly.** Give a ship some small throttled jets.
 6. **The library believes what you tell it.** Wrong mass or old positions mean overshoot.
+7. **It carries out one order at a time** and does not plan flights. Fly long journeys as a few orders:
+   heading and speed, slow down, stop at a point.
 
 ## What it does not do
 
@@ -37,8 +39,9 @@ Unreal's physics engine works in 64-bit numbers during a step, but stores speed,
 rotation as 32-bit ones in between. That rounds off more than a large ship changes in one step. The
 plugin therefore remembers the exact motion of its ship and hands back at each step what the last
 one lost. In a copy of the engine's integration step, stone hulls of 30 to 100 km then docked to
-within 4 mm, and pushes of 0.1 mm/s² worked in full at 7.5 km/s. Real Unreal is still
-to confirm that.
+within 4 mm, and pushes of 0.1 mm/s² worked in full at 7.5 km/s. Forces that your game adds, such as
+its own gravity, are read from the body, and the origin of the actor may be anywhere on the hull. Real
+Unreal is still to confirm all that.
 
 What remains:
 
@@ -57,15 +60,24 @@ What remains:
 - **A body that turns slower than about 0.0002 degrees a second may stand still** in Unreal while
   it reports that rate, if no flight computer flies it. The plugin notices when such a body is
   a target or the `ReferenceFrame`. Your own code that reads the rate does not.
-- **If something else pushes the ship** at every step, such as a joint, the plugin starts afresh each
-  time from what Unreal stored, rounding included. Your own gravity does not do that if you tell
-  the plugin about it in `ExternalAcceleration`.
+- **If something else moves the ship** at every step and not by adding a force, such as a joint, or
+  code that sets its velocity, the plugin starts afresh each time from what Unreal stored, rounding
+  included.
+- **A big hull that turns in place moves on the screen in jumps.** Unreal only moves the component
+  once the body has turned by about 0.01 degrees. That is 10 m at the bow of a 100 km hull, and all that
+  is attached to it jumps along: cameras, lights, docked ships. The body itself turns smoothly. Read it
+  with `GetBodyInstance()->GetUnrealWorldTransform()` if you have to place something exactly. This
+  comes from reading the engine's source.
+- **A station that game code moves while gravity pulls at everything:** with several physics steps to a
+  frame, the plugin can be wrong about the station's speed by up to half a frame's worth of falling.
 - Keep the scene slow all the same, for everything else in it.
 
 ## Which ships fly badly
 
 - **Main engine with a minimum thrust:** ships that flip to brake may overshoot. Of 60 trips of
   100 m to 3 km, 1 or 2 went 5 to 13 m too far, depending on the minimum.
+- **Thrusters with a minimum thrust and `Priority::Balanced`:** picking which ones to run is a good
+  guess. For 1 of 400 random requests to the tug it picked none, although some could have helped.
 - **On/off main engine:** too coarse to stop with. About a quarter of our test flights failed, and
   some never arrived. Throttle it, or leave the last stretch to small jets.
 - **On/off jets:** they pulse for ever, and the ship drifts a little inside its tolerance. The
@@ -96,7 +108,13 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
 
 - **If a `go_to` comes too late to stop in time, nothing warns you.** The ship flies past, comes back, and
   reports `Ok` all along. The tug, at 100 m/s and told to stop 300 m ahead, went 834 m past.
-- `time_to_go` is an estimate. With `Attitude::automatic` it leaves out sideways motion.
+  With its nose held, and so only small jets to brake with, it went 48 km past a point 20 km ahead.
+- `time_to_go` is an estimate. For a ship that cruises straight at its point it was within 3 %. With
+  `Attitude::automatic` it leaves out sideways motion: with 46 degrees to go round it was 10 % short.
+  A ship that is about to fly past can be 30 % out.
+- **A point off to the side and only just far enough ahead** may take a second approach. The ship first
+  turns aside, and then has to brake before it is quite on course. In a test the tug went past by
+  0.5 % of its braking distance, and then came back.
 - With `Attitude::automatic` (`bTurnToBurn` in the plugin), the heading you prefer is only taken up when
   the main engine is no longer needed. That can be never if the target keeps speeding up.
 - **For the same reason a ship can reach the dock facing the wrong way, and swing its whole hull round
@@ -104,6 +122,19 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
   there. Fly to a point more than a hull length out first. When the ship is there and has the docking
   attitude, order the last stretch with that attitude as a fixed goal, without automatic. In
   the same test nothing was left to turn near the station, and the trip took 40 % longer.
+- **`go_to` and `hold_station` keep the centre of mass in place, and cargo moves that.** A 100 m
+  ship that loaded half its own mass aft slid along by 12 m, a 30 km one by 3.5 km. Give `go_to` a
+  `control_point` fixed to the hull, such as its port, and the hull stays put. In the plugin use
+  `GoToComponent` with `MyControlPoint`. `GoTo` and `HoldStation` have no such setting.
+- **Do not make a long trip straight to a port on a spinning station.** From the first moment the ship
+  copies the port's circling. For 50 km to a port that circled at 5 m/s, a 100 m ship spent 224 m/s
+  instead of 133. Go to a point near the station first, and order the port for the last stretch.
+- **Keep ticks short next to the trip.** The last of the speed goes over some ten ticks or more. A 10 km hull
+  that takes 50 minutes for 20 km takes 65 with ticks of 10 s and 163 with ticks of 60 s. Changing to
+  60 s ticks in the middle of braking made it overshoot by 5 m. To run time faster, take more steps.
+- **Wide tolerances do not save time.** The ship then closes in more gently. On a 10 km hull that needs
+  2.7 hours for a trip, a `position_tolerance` of 1000 m instead of 0.1 m made it 13 % longer, and 31 % with a
+  `velocity_tolerance` of 0.1 m/s as well. Widen them only as far as the ship needs to arrive at all.
 - Passing through a waypoint puts the place first and the speed second. It is often no faster than
   stopping there.
 - Swivelling thrusters miss about 1 in 500 requests they could have met. The report shows it.
@@ -131,25 +162,6 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
   threads have room on Windows and Linux. Check your own threads and other platforms.
 
 [Costs](api.md#costs) has the full tables.
-
-## Known bugs
-
-Found in review, in this version, and being worked on:
-
-- **A new heading and a new speed ordered together** can take many times too long with the default
-  `Priority::TorqueFirst`. The main engine fires before the ship has turned, and small jets then have to
-  take the sideways speed off again. The example tug took 182 s instead of 11 s. Until this is
-  fixed, order the speed once `attitude.arrived` is true.
-- **`Priority::Balanced` with a `min_thrust`** can deliver nothing at all, when thruster directions come
-  from 32-bit rotations as in Unreal. The ship then neither turns nor moves.
-- **Ships in Unreal whose actor origin is far from their centre of mass** drift while they turn:
-  about 22 m in 10 minutes for a hull of 100 km with its origin at one end. Keep the origin at the
-  centre of mass.
-- **Outside forces that the plugin does not know of**, such as your own gravity, switch off the
-  repair of Unreal's rounding described above. A very large ship may then never arrive.
-- **A very large ship told to stop at a point a long way ahead** may brake early on its small jets where
-  turning round would be quicker. In a test it took 19 hours instead of 14.
-- **A wide `position_tolerance`** makes `go_to` arrive later, not sooner.
 
 ## A bug in Visual Studio's compiler
 

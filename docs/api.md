@@ -61,7 +61,7 @@ A `Command` is one rotation goal and one translation goal.
 | `Attitude::point(...)` | aim one axis of the ship, roll left free |
 | `Attitude::orientation(...)` | take up a full orientation |
 | `Attitude::torque(...)` | raw torque |
-| `Attitude::automatic(...)` | turn whenever that serves the translation goal |
+| `Attitude::automatic(...)` | turn whenever that serves the translation goal. The one to use for a ship with one big engine. |
 
 | Translation | Meaning |
 |---|---|
@@ -71,7 +71,8 @@ A `Command` is one rotation goal and one translation goal.
 | `Translation::go_to(...)` | arrive at a moving point and match its motion |
 | `Translation::force(...)` | raw force |
 
-`go_to` decides when to brake and reports `arrived`, so nobody has to say "stop now".
+`go_to` decides when to brake and reports `arrived`, so nobody has to say "stop now". Give it while
+the ship is still cruising, with `max_speed` at the present speed.
 `control_point` applies a translation goal to a spot on the hull, such as a docking port.
 
 A target with a velocity is a moving target, so move its position along with it every tick. To
@@ -171,10 +172,15 @@ There is little to tune, and the defaults are meant to be left alone at first.
   take while there is a translation goal: all of it with `TorqueFirst`, half with `Balanced`,
   a quarter with `ForceFirst`.
 - **`Attitude::automatic`** turns the direction of strongest push, usually the main engine, to
-  where it is needed, if that saves a good part of the time. It takes the attitude you prefer
-  when it is done, which may be right beside the target. If the hull is long, go to a point more
-  than its length away first, and fly the last stretch with a fixed attitude. The small thrusters
-  steer meanwhile.
+  where it is needed, if that gets the ship there in 70 % of the time or less. Coasting that is
+  needed either way does not count, nor does turning back afterwards, unless the target keeps
+  speeding up. A ship that is up to speed coasts in the attitude you prefer until it is time to
+  turn round and brake. If it is going to miss the point, it turns aside first to put that right. It takes the
+  attitude you prefer when it is done, which may be right beside the target. If the hull is long, go
+  to a point more than its length away first, and fly the last stretch with a fixed attitude. The
+  small thrusters steer meanwhile.
+- **While a ship turns, its main engine stays off** if what it does now would have to be undone later.
+  So a heading and a speed can be ordered together.
 - **A target that keeps speeding up** may need the main engine all the time. With automatic, the
   ship then stays turned to where the target is speeding up to, and takes the attitude you prefer
   only once the target eases off; `attitude.arrived` stays off until then. If the ship cannot speed
@@ -211,8 +217,13 @@ There is little to tune, and the defaults are meant to be left alone at first.
   the route. `arrived` means that it is through; then it carries on at the velocity asked for until
   it gets another goal. A ship that has to turn a main engine often needs longer to pass at a given
   velocity than to stop there, because it has to turn round either way.
-- **`time_to_go`** is an estimate, and `infinity` if the ship cannot get there. It allows for
-  sideways motion, except while `Attitude::automatic` flies on the main engine.
+- **The last of the speed goes gently**, over some ten ticks or more, and no faster than the
+  tolerances call for. So wide tolerances make a trip a little longer, not shorter.
+- **`time_to_go`** is an estimate, and `infinity` if the ship cannot get there. It allows for turns, for
+  the gentle end, and for sideways motion except while `Attitude::automatic` flies on the main engine.
+- **`go_to` flies the centre of mass** unless there is a `control_point`. Loading cargo moves the
+  centre of mass, and so the hull. A ship that loads while it is parked needs a `control_point` fixed
+  to the hull.
 - **If a ship cannot do all of it**, it does the part that it can and reports `Underactuated`.
 
 ## Movable thrusters

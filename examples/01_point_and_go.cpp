@@ -1,4 +1,4 @@
-// "Point this way and go this fast."
+// "Point this way and go this fast." The ship may turn to use its main engine first.
 #include <cstdio>
 
 #include "example_ship.h"
@@ -9,7 +9,8 @@ int main() {
     const js::Ship ship = make_tug();
 
     const js::Command command{
-        .attitude = js::Attitude::point({.body_axis = {0, 0, 1}, .toward = {1, 0, 0}}),
+        .attitude = js::Attitude::automatic(
+            {.preferred = js::Attitude::point({.body_axis = {0, 0, 1}, .toward = {1, 0, 0}})}),
         .translation = js::Translation::velocity({.velocity = {0, 7.5, 0}}),
     };
 

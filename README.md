@@ -7,7 +7,9 @@ produce. Real thruster positions, hard thrust caps, no cheating.
 namespace js = jetselect;
 
 js::Command command{
-    .attitude    = js::Attitude::point({.body_axis = {0, 0, 1}, .toward = {1, 0, 0}}),
+    // Nose along x. But it may turn to use its main engine first.
+    .attitude    = js::Attitude::automatic({.preferred =
+                       js::Attitude::point({.body_axis = {0, 0, 1}, .toward = {1, 0, 0}})}),
     .translation = js::Translation::velocity({.velocity = {0, 7.5, 0}}),
 };
 js::StepResult result = js::step(ship, state, command, memory, dt);
@@ -44,7 +46,8 @@ flight planner.
 | Gravity, orbits, obstacles, other traffic | How to keep the ship steady while it does so |
 
 Call `step` at every physics tick with the present order. Give a new order whenever you like, also in the
-middle of the last one. The ship carries on from whatever motion it has.
+middle of the last one. The ship carries on from whatever motion it has. A heading and a speed can be
+ordered together: it does not fire the main engine before that helps.
 
 | You want | In C++ | In Unreal |
 |---|---|---|
@@ -68,19 +71,33 @@ order.translation = js::Translation::go_to({.target = {.position = stop_here}, .
 
 What to expect:
 
-- **Let ships with one big engine turn round to brake**: `Attitude::automatic`, or `bTurnToBurn` in
-  Unreal, where it is off by default. With the nose held forward only the small jets can brake. The
-  example tug then takes 341 s to stop from 25 m/s, instead of 32 s.
+- **Let ships with one big engine turn to use it**: `Attitude::automatic`, or `bTurnToBurn` in
+  Unreal, where it is off by default. It keeps the heading you prefer whenever the engine is not
+  needed. With the nose held on the course, only the small jets can brake or push sideways. The 12 t
+  tug of the examples, flying at 100 m/s, turns back included:
+
+  | Order | `automatic` | Nose held |
+  |---|---|---|
+  | A new heading, 60 degrees off, at the same speed | 25 s | 1168 s |
+  | Slow down to 25 m/s | 28 s | 1004 s |
+  | Stop from there | 28 s | 341 s |
+
+- **You say where to stop, and the ship works out when to start.** Give `go_to` while the ship is still
+  cruising. It coasts on with its nose where you want it, turns round in time and stops at the point.
+  The tug at 100 m/s with 20 km to go begins to turn after 183 s and has stopped after 203 s.
 - **Set `max_speed` to your cruising speed** when you order a stop at a point. Without it the ship speeds
   up first, to get there sooner.
 - **Order the stop in good time.** If it is too late, the ship flies past the point and comes back, and
-  the report does not warn you. In particular, do not use the ship's present position as the
-  point: to stop as soon as possible, ask for zero velocity.
+  the report says `Ok` all along. The same tug with its nose held cannot stop within 20 km: it went
+  48 km past. Do not use the ship's present position as the point either: to stop as soon as
+  possible, ask for zero velocity.
 - **Big ships are slow, and that is the idea.** A stone hull of 30 km with modest engines takes 2 hours to
   stop from 5 m/s. It takes 3 to turn round, so turning does not always pay. Engines that point
   forward help.
 - **`Ok` in the report means that the thrusters deliver what was asked of them**, not that the order
   will be done soon. Look at `arrived`, and at `time_to_go` for an estimate.
+- **Give a `control_point` when cargo may change.** Without one, `go_to` keeps the centre of mass in
+  place, and that moves as you load.
 
 ## Install it
 

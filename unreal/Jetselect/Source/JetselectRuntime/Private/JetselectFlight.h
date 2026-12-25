@@ -14,6 +14,17 @@ struct BodyReading {
     jetselect::BodyState state{};
 };
 
+// m, from the body's origin to its centre of mass, in the world. Chaos turns it by the rotation as
+// stored, which single precision leaves a little off unit length. With the origin kilometres away,
+// taking out that error would move the ship at every step.
+template <class Body>
+jetselect::Vec3 arm_of_center(const Body& body) {
+    const auto q = body.R();
+    return rotate(jetselect::Quat{static_cast<double>(q.W), static_cast<double>(q.X),
+                                  static_cast<double>(q.Y), static_cast<double>(q.Z)},
+                  metres(body.CenterOfMass()));
+}
+
 // Chaos gives the position of the body's origin but the velocity of its centre of mass.
 template <class Body>
 BodyReading read_body(const Body& body) {
@@ -23,10 +34,28 @@ BodyReading read_body(const Body& body) {
     reading.mass.center_of_mass = metres(body.CenterOfMass());
     reading.mass.inertia = inertia(body.I(), body.RotationOfMass());
     const Quat orientation = rotation(body.R());
-    const Vec3 center = metres(body.X()) + rotate(orientation, reading.mass.center_of_mass);
-    reading.state = BodyState::from_center_of_mass(center, metres(body.V()), orientation,
-                                                   plain(body.W()), reading.mass);
+    reading.state = BodyState::from_center_of_mass(metres(body.X()) + arm_of_center(body),
+                                                   metres(body.V()), orientation, plain(body.W()),
+                                                   reading.mass);
     return reading;
+}
+
+// What accelerates the ship besides its thrusters in this step, m/s^2. The forces that the game
+// has put on the body are there to read. Gravity of Unreal's own is not, so for that take the word
+// of the order.
+template <class Body>
+jetselect::Vec3 outside_push(const Body& body, const FlightOrder& order) {
+    const jetselect::Vec3 pushed = metres(body.Acceleration());
+    return pushed == jetselect::Vec3{} ? order.external_acceleration : pushed;
+}
+
+// The part of that which the order does not mention pulls on what the ship flies to as well, m/s
+// in this step. Something that the game moves is seen at the speed it has during the step, all of
+// this included, but the ship's speed is read before it. Without this the ship would chase the
+// difference.
+template <class Body>
+jetselect::Vec3 shared_fall(const Body& body, const FlightOrder& order, double dt) {
+    return (outside_push(body, order) - order.external_acceleration) * dt;
 }
 
 // Pushes at the centre of mass. The sum over all thrusters is the same, to the last few digits,
@@ -117,6 +146,7 @@ void fly_body(FlightMemory& flight, Body& body, const jetselect::Ship& ship,
     using namespace jetselect;
     const BodyReading reading = read_body(body);
     const Motion read = motion_of(reading);
+    const Vec3 outside = outside_push(body, order);
     const Motion now = apply && flight.expected ? recall(*flight.expected, read) : read;
     const Wrench net =
         fly(flight, ship, with_motion(reading, now), order, targets, frame, dt);
@@ -125,17 +155,15 @@ void fly_body(FlightMemory& flight, Body& body, const jetselect::Ship& ship,
 
     if (now.orientation != read.orientation) {
         // A last digit of a turn. The body turns about its origin, so move that too.
-        const Vec3 center =
-            metres(body.X()) + rotate(read.orientation, reading.mass.center_of_mass);
+        const Vec3 center = metres(body.X()) + arm_of_center(body);
         body.SetR(unreal_rotation<Quaternion>(now.orientation));
-        body.SetX(centimetres<Vector>(
-            center - rotate(rotation(body.R()), reading.mass.center_of_mass)));
+        body.SetX(centimetres<Vector>(center - arm_of_center(body)));
     }
     const Wrench lost = make_up_for(read, now, reading.mass, dt);
     // Also keeps the body awake, which is why it happens even when the push is zero.
     push_body<Vector>(body, now.orientation,
                       {.force = net.force + lost.force, .torque = net.torque + lost.torque});
-    flight.expected = after_step(now, reading.mass, net, order.external_acceleration, dt);
+    flight.expected = after_step(now, reading.mass, net, outside, dt);
 }
 
 }  // namespace jetselect_unreal

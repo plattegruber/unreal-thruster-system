@@ -1,6 +1,7 @@
 // A stand-in for a rigid body in Chaos, with the accessors of FRigidBodyHandle_Internal and the
 // same habits: centimetres, a velocity that belongs to the centre of mass, single precision for
-// most things, and inertia as three moments along rotated axes.
+// most things, rotations used as they are stored, a little off unit length, and inertia as three
+// moments along rotated axes.
 #pragma once
 
 #include <cmath>
@@ -61,6 +62,7 @@ public:
     FVector I() const { return moments; }
     DVector CenterOfMass() const { return center; }
     FQuat RotationOfMass() const { return mass_rotation; }
+    DVector Acceleration() const { return DVector(acceleration_); }  // from forces so far
     void SetX(const DVector& x) { position = x; }
     void SetR(const DQuat& r) { orientation = FQuat(r.plain()); }
 
@@ -82,7 +84,7 @@ public:
     // Only what is left at the end is rounded.
     void advance(double dt) {
         using namespace jetselect;
-        const Quat q = normal(orientation.plain());
+        const Quat q = orientation.plain();
         const Vec3 center_position = position.plain() + rotate(q, center.plain());
         const Vec3 v = velocity.plain() + acceleration_ * dt;
         const Quat to_world = q * normal(mass_rotation.plain());
@@ -93,8 +95,8 @@ public:
         orientation = FQuat(normal({q.w + rate.w, q.x + rate.x, q.y + rate.y, q.z + rate.z}));
         velocity = FVector(v);
         spin = FVector(w);
-        const Quat turned = normal(orientation.plain());
-        position = DVector(center_position + v * dt - rotate(turned, center.plain()));
+        position =
+            DVector(center_position + v * dt - rotate(orientation.plain(), center.plain()));
         acceleration_ = {};
         spin_up_ = {};
     }

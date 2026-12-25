@@ -505,6 +505,18 @@ Layout make_swivel_layout(const Ship& ship) {
     return layout;
 }
 
+Layout keep_only(const Layout& layout, const std::array<bool, max_ways>& in_use) {
+    Layout kept = layout;
+    bool all = true;
+    for (std::size_t i = 0; i < kept.count; ++i) {
+        if (in_use[i] || !(kept.cap[i] > 0)) continue;
+        kept.cap[i] = 0;
+        all = false;
+    }
+    if (!all) drop_noise(kept);
+    return kept;
+}
+
 void find_balanced(Layout& layout) {
     Choice usable{};
     for (std::size_t i = 0; i < layout.count; ++i) {

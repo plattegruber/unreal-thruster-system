@@ -28,6 +28,7 @@ add_executable(jetselect_tests
   test_no_allocation.cpp
   test_onoff_allocate.cpp
   test_onoff_control.cpp
+  test_orders.cpp
   test_sim.cpp
   test_passing.cpp
   test_solver.cpp

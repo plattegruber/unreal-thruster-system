@@ -69,6 +69,8 @@ Start with a copy of a ship, on its own in an empty level.
    As a first guess for a small ship of mass `m` kg: attitude jets of about `m` newtons, and a
    main engine of about `10 x m` newtons, which is roughly 1 g.
 4. **The computer.** Add a **Jetselect Flight Computer** component to the same actor.
+   If the ship has one big engine, turn on **Turn To Burn** (`bTurnToBurn`). It then turns round to
+   brake with that engine. Without it, only the small jets can.
 5. **Look at it.** Select the flight computer in the viewport. You should see an arrow for each
    thruster, a star at the centre of mass, and a table of what the ship can do. "6 of 6 axes
    controllable" means it can push and turn every way. Yellow lines say what it cannot do.
@@ -88,7 +90,9 @@ Work up in this order, in the ship's Blueprint. Each step checks something the n
 3. **Move.** Call `SetTargetVelocity` with (0, 0, 200). The ship should rise at 2 m/s while
    still pointing along Y. This is the moment to turn on **Draw Forces**.
 4. **Go somewhere.** Call `GoTo` with a place some 50 m away. It should speed up, brake and
-   stop. Bind `OnArrived` to print a message.
+   stop. Bind `OnArrived` to print a message. Then do it from a cruise: `SetTargetVelocity`, and a
+   little later `GoTo` with a place well ahead and `MaxSpeed` at that speed. It should coast on, then
+   stop there.
 5. **Follow something.** Call `GoToComponent` with a component on another actor. Then make that
    actor move.
 6. **Fly by hand.** Every tick, call `SetPilotInput` with your stick values. Send zeros when
@@ -100,6 +104,7 @@ From C++ the same looks like this:
 #include "JetselectFlightComputerComponent.h"
 
 auto* Computer = Ship->FindComponentByClass<UJetselectFlightComputerComponent>();
+Computer->bTurnToBurn = true; // for a ship with one big engine
 Computer->PointAxisAlong(FVector::UpVector, FVector::ForwardVector);
 Computer->SetTargetVelocity(FVector(0, 750, 0)); // cm/s
 ```
@@ -123,9 +128,11 @@ For a nozzle that swivels, attach its mesh to the thruster component, and set th
   Small, quick ones cannot, so turn on **Substepping** for them. The limit is then
   **Max Substep Delta Time** x **Max Substeps** (16 at most) instead. This comes from reading the engine's source.
 - **Your own gravity.** The plugin turns off Unreal's gravity on the ship. If your sim applies
-  its own, keep doing that, and put the same acceleration in `ExternalAcceleration` (cm/s²,
-  every tick if it changes) so that the thrusters counter it. If everything nearby falls
-  together, as in orbit, leave it at zero and set `ReferenceFrame` to the station or lead ship.
+  its own, keep doing that, with `AddForce` before the physics step. If the thrusters should counter it,
+  put the same acceleration in `ExternalAcceleration` (cm/s², every tick if it changes). If
+  everything nearby falls together, as in orbit, leave that at zero and set `ReferenceFrame` to the
+  station or lead ship. The plugin reads the forces on the body by itself, and takes them to
+  pull at the station as well.
 - **Large worlds.** Unreal destroys actors that fall below the world's **Kill Z**, and may do so
   outside its bounds. In a space level, turn off **Enable World Bounds Checks** in World
   Settings.

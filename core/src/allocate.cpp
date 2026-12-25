@@ -61,6 +61,12 @@ Vec6 wrench_of(const Job& job, const Values& x) {
     return sum;
 }
 
+double total_thrust(const Job& job, const Values& x) {
+    double sum = 0;
+    for (std::size_t i = 0; i < job.layout.count; ++i) sum += x[i] * job.weight[i];
+    return sum;
+}
+
 LeastSquares make_problem(const Job& job, const Bounds& bounds) {
     LeastSquares p;
     p.count = job.layout.count;
@@ -244,7 +250,11 @@ Vec6 closest_in_order(Job& job, Bounds& bounds, std::size_t first, Solution& sol
 // The largest common share of the request, after setting aside the part of it that this
 // layout could not produce at any thrust.
 Vec6 closest_in_proportion(Job& job, const Bounds& bounds, Solution& solution) {
-    const Layout& layout = job.layout;
+    // Thrusters without a choice cannot help. If the rest can only push some way because their
+    // directions are a rounding error off, they cannot push that way at all.
+    std::array<bool, max_ways> free{};
+    for (std::size_t i = 0; i < job.layout.count; ++i) free[i] = bounds.upper[i] > bounds.lower[i];
+    const Layout layout = keep_only(job.layout, free);
 
     // Where to start from: zero, unless some thrusters cannot be off right now.
     ClosestProblem p = make_closest(job, bounds);
@@ -274,6 +284,8 @@ Vec6 closest_in_proportion(Job& job, const Bounds& bounds, Solution& solution) {
         room[i] = (bounds.upper[i] - bounds.lower[i]) * job.weight[i];
         for (std::size_t r = 0; r < 6; ++r) from[r] -= job.column[i][r] * bounds.lower[i];
     }
+    // Where nothing pushes back, a rounding error to undo would pass for a little room.
+    remove_one_way_noise(layout, total_thrust(job, solution.x), from);
     double furthest = attainable_scale(layout, room, from, change, &use);
     if (!(furthest > 0)) {
         // Not at all. Keep the part of the change that the thrusters can push towards.
@@ -353,12 +365,6 @@ void take_simplex_solution(const Bounds& bounds, const LinearResult& found, std:
         solution.x[i] = bounds.lower[i] + x * (bounds.upper[i] - bounds.lower[i]);
         solution.set[i] = x <= 0 ? std::int8_t{-1} : x >= 1 ? std::int8_t{1} : std::int8_t{0};
     }
-}
-
-double total_thrust(const Job& job, const Values& x) {
-    double sum = 0;
-    for (std::size_t i = 0; i < job.layout.count; ++i) sum += x[i] * job.weight[i];
-    return sum;
 }
 
 // Least effort for exactly `target`, if it is attainable at all. When that is not settled
@@ -945,10 +951,9 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
     const double torque_size = half_length(job.wanted, torque_rows);
     const double all = std::hypot(force_size, torque_size);
     const bool nothing_lost = smaller(job.lost, true_error) <= 1e-6 * all;
-    const bool force_ok = nothing_lost && half_length(error, force_rows) <=
-                                              1e-6 * force_size + 1e-8 * gross;
-    const bool torque_ok = nothing_lost && half_length(error, torque_rows) <=
-                                               1e-6 * torque_size + 1e-8 * gross;
+    const double in_full = 1e-6 * all + 1e-8 * gross;
+    const bool force_ok = nothing_lost && half_length(error, force_rows) <= in_full;
+    const bool torque_ok = nothing_lost && half_length(error, torque_rows) <= in_full;
     out.force_fraction = force_ok || force_size <= 1e-9 * all
                              ? 1
                              : share_delivered(desired.force, expected.force);

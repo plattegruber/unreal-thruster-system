@@ -90,6 +90,9 @@ Layout make_layout(const Ship& ship, const Gimbals* gimbals = nullptr);
 // columns, the weaker ones stay at their nominal direction.
 Layout make_swivel_layout(const Ship& ship);
 
+// The same with only some of its columns in use. What counts as noise depends on which are left.
+Layout keep_only(const Layout& layout, const std::array<bool, max_ways>& in_use);
+
 // Finds the balanced columns; see Layout::balanced.
 void find_balanced(Layout& layout);
 

@@ -27,8 +27,39 @@ namespace
 	struct FSampler
 	{
 		TWeakObjectPtr<const USceneComponent> Component;
+		/** What it is fixed to, however far up, and so moves as one piece with. */
+		TWeakObjectPtr<const USceneComponent> Carrier;
+		/** Where each component from there down to it sits on its parent, itself first. */
+		TArray<FTransform> Seats;
 		MotionTrack Track;
 	};
+
+	/**
+	 * A port on a turning station flies in a circle, which its own place and speed do not tell. The
+	 * station's do. But if something in between moves, such as a turning ring, go up no further
+	 * than that, and do not come back when it rests.
+	 */
+	const USceneComponent* FindCarrier(const USceneComponent& Component, FSampler& Sampler)
+	{
+		const bool bNew = Sampler.Component != &Component || !Sampler.Carrier.IsValid();
+		TArray<FTransform> Seats;
+		const USceneComponent* Each = &Component;
+		while (const USceneComponent* Parent = Each->GetAttachParent())
+		{
+			const FTransform Seat = Each->GetRelativeTransform();
+			const int32 Link = Seats.Num();
+			const bool bFixed = bNew || (Link < Sampler.Seats.Num() && Seat.Equals(Sampler.Seats[Link], 0.0));
+			// A socket may sit on a bone, which moves without a trace here.
+			if (!bFixed || !Each->GetAttachSocketName().IsNone() || Each->IsUsingAbsoluteLocation() || Each->IsUsingAbsoluteRotation())
+			{
+				break;
+			}
+			Seats.Add(Seat);
+			Each = Parent;
+		}
+		Sampler.Seats = MoveTemp(Seats);
+		return Each;
+	}
 
 	struct FSlot
 	{
@@ -363,9 +394,12 @@ FJetselectTracked FJetselectFlight::Track(const USceneComponent* Component, FSam
 	// of the frame.
 	Out.bValid = true;
 	Out.SampleTime = FrameEnd;
-	const jetselect::Vec3 Position = metres(World.GetLocation());
-	const jetselect::Quat Orientation = rotation(World.GetRotation());
-	if (Sampler.Component == Component)
+	const USceneComponent* Carrier = FindCarrier(*Component, Sampler);
+	const FTransform CarrierWorld = Carrier->GetComponentTransform();
+	ToLocal(CarrierWorld, World, Out.Point, Out.Rotation);
+	const jetselect::Vec3 Position = metres(CarrierWorld.GetLocation());
+	const jetselect::Quat Orientation = rotation(CarrierWorld.GetRotation());
+	if (Sampler.Component == Component && Sampler.Carrier == Carrier)
 	{
 		Out.Sampled = Sampler.Track.see(Position, Orientation, DeltaTime);
 	}
@@ -373,8 +407,9 @@ FJetselectTracked FJetselectFlight::Track(const USceneComponent* Component, FSam
 	{
 		Out.Sampled.position = Position;
 		Out.Sampled.orientation = Orientation;
-		Out.Sampled.velocity = metres(Component->GetComponentVelocity());
+		Out.Sampled.velocity = metres(Carrier->GetComponentVelocity());
 		Sampler.Component = Component;
+		Sampler.Carrier = Carrier;
 		Sampler.Track = MotionTrack(Out.Sampled);
 	}
 	return Out;

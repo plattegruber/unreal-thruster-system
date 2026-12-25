@@ -1,4 +1,5 @@
 // Travelling with the attitude under separate command, flown in closed loop.
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 
@@ -511,6 +512,59 @@ TEST_CASE("travel: a hull point that a long turn brings to its place is not ther
             CHECK(too_soon == 0);
         }
     }
+}
+
+TEST_CASE("travel: time_to_go counts on the end of a turn being gentle") {
+    const double mass = 4e5;
+    const Ship ship = box_ship(mass, {20, 4, 4}, 2e4, Mat3::diagonal(4e6, 5e7, 5e7));
+    const Vec3 bow{20, 0, 0};
+    const Quat turned = Quat::from_axis_angle({0, 0, 1}, pi / 2);
+    const Run run = sim::run(
+        ship, {},
+        always({.attitude = Attitude::orientation({.orientation = turned, .tolerance = 2e-4}),
+                .translation = Translation::go_to({.target = {.position = rotate(turned, bow)},
+                                                   .control_point = bow,
+                                                   .position_tolerance = 0.05,
+                                                   .velocity_tolerance = 0.02})}),
+        tick, 60);
+    const double turn_done = run.attitude.reported_arrival_at;
+    const double there = run.translation.reported_arrival_at;
+    REQUIRE(there < 60);
+    double worst_turn = 0, worst_trip = 0;
+    for (const Sample& s : run.samples) {
+        if (s.time < turn_done) {
+            worst_turn = std::fmax(
+                worst_turn, std::abs(s.report.attitude.time_to_go - (turn_done - s.time)));
+        }
+        if (s.time < there) {
+            worst_trip = std::fmax(
+                worst_trip, std::abs(s.report.translation.time_to_go - (there - s.time)));
+        }
+    }
+    CHECK(worst_turn < 0.02 * turn_done);
+    CHECK(worst_trip < 0.05 * there);
+}
+
+TEST_CASE("travel: a looser tolerance does not make a big ship much later") {
+    // 10 km and 1 mm/s². Closing in ever more gently would take hours.
+    const double length = 1e4, width = 2e3, mass = 2700 * length * width * width;
+    const double across = mass * (length * length + width * width) / 12;
+    const Ship ship = box_ship(mass, {length / 2, width / 2, width / 2}, mass * 1e-3 / 4,
+                               Mat3::diagonal(mass * width * width / 6, across, across));
+    const auto fly = [&](double tolerance) {
+        return sim::run(ship, {},
+                        always({.attitude = Attitude::hold(),
+                                .translation =
+                                    Translation::go_to({.target = {.position = {0, 0, 2e4}},
+                                                        .position_tolerance = tolerance})}),
+                        2, 16'000);
+    };
+    const double strict = fly(0.1).translation.reported_arrival_at;
+    const Run loose = fly(GENERATE(10.0, 1000.0));
+    const double there = loose.translation.reported_arrival_at;
+    CHECK(there < 1.15 * strict);
+    CHECK(loose.translation.overshoot < 1e-6);
+    CHECK(loose.samples[1].report.translation.time_to_go == Catch::Approx(there).epsilon(0.05));
 }
 
 TEST_CASE("travel: random ships that are told to stop spinning", "[random]") {

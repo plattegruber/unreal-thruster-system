@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <vector>
 
+#include "../examples/example_ship.h"
 #include "random_ships.h"
 
 using namespace test;
@@ -514,4 +515,79 @@ TEST_CASE("property: too big a request gets as much from directions in single pr
         EXPECT(length(a.achieved.torque - exact.achieved.torque) < 1e-3 * length(request.torque));
     }
     CHECK(too_big > 1000);
+}
+
+TEST_CASE("property: thrusters with a minimum are not kept off by directions in single precision") {
+    // Nothing on a tug pushes against the main engine except four small jets.
+    Ship tug = make_tug();
+    for (Thruster& t : tug.thrusters) t.min_thrust = (t.max_thrust > 1e4 ? 0.3 : 0.1) * t.max_thrust;
+    for (const Priority priority : priorities) {
+        tug.settings.priority = priority;
+        int kept_off = 0;
+        for (unsigned i = 0; i < 400; ++i) {
+            Random random(16'000'000u + i);
+            const Ship ship = through_single_precision(tug, random.orientation());
+            std::vector<double> thrusts;
+            for (const Thruster& t : ship.thrusters) {
+                const double share = random.between(0, 1);
+                thrusts.push_back(random.below(2) == 0
+                                      ? 0
+                                      : t.min_thrust +
+                                            share * share * (t.max_thrust - t.min_thrust));
+            }
+            const Vec3 force = wrench_of(ship, thrusts).force;
+            if (force == Vec3{}) continue;
+            Allocation a;
+            for (int tick = 0; tick < 10; ++tick) {
+                a = allocate(ship, wrench_of(ship, thrusts), a.memory, dt);
+            }
+            kept_off += dot(a.achieved.force, force) < 0.05 * dot(force, force);
+        }
+        CAPTURE(static_cast<int>(priority));
+        // Which thrusters to run at their minimum is a good guess, not a search.
+        CHECK(kept_off <= 4);
+    }
+}
+
+TEST_CASE("property: what is met is Ok, also a force alone or a torque alone") {
+    // A 65 km hull with four engines on a ring, few jets towards its stern, and directions as
+    // rotations in single precision leave them.
+    const double length_z = 65e3, radius = 7e3, mass = 9e15;
+    const double across = mass * (radius * radius / 4 + length_z * length_z / 12);
+    Ship hull{.body = {.mass = mass,
+                       .center_of_mass = {0, 0, -100},
+                       .inertia = Mat3::diagonal(across, across, mass * radius * radius / 2)},
+              .settings = {.objective = Objective::MinimumFuel}};
+    for (const Vec3 out : {Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{-1, 0, 0}, Vec3{0, -1, 0}}) {
+        hull.thrusters.push_back({.position = out * (radius / 2) - Vec3{0, 0, length_z / 2},
+                                  .direction = {0, 0, 1},
+                                  .max_thrust = 8e12});
+        const Vec3 along = cross(Vec3{0, 0, 1}, out);
+        for (const double z : {-3e4, 0.0, 3e4}) {
+            if (z < 1e4 && out.x == 0) continue;
+            for (const Vec3 way : {-out, along, -along, Vec3{0, 0, 1}, Vec3{0, 0, -1}}) {
+                hull.thrusters.push_back({.position = out * radius + Vec3{0, 0, z},
+                                          .direction = way,
+                                          .max_thrust = 4e11});
+            }
+        }
+    }
+    int not_ok = 0;
+    for (unsigned i = 0; i < 1000; ++i) {
+        Random random(17'000'000u + i);
+        Ship ship = hull;
+        for (Thruster& t : ship.thrusters) {
+            t.direction = normalized(t.direction + random.direction() * 7e-8);
+        }
+        const Vec3 way = random.direction();
+        const Wrench direction = i % 2 == 0 ? Wrench{.force = way, .torque = {}}
+                                            : Wrench{.force = {}, .torque = way * length_z};
+        const double size = authority(ship, direction).scale * random.between(0.01, 0.9);
+        const Wrench request{.force = direction.force * size, .torque = direction.torque * size};
+        const Allocation a = allocate(ship, request, {}, dt);
+        EXPECT(relative_distance(ship, a.achieved, request) <
+               2e-6 * relative_distance(ship, request, {}));
+        not_ok += a.status != Status::Ok;
+    }
+    CHECK(not_ok == 0);
 }

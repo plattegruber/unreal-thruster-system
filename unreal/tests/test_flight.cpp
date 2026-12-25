@@ -115,7 +115,8 @@ TEST_CASE("Reading a body moves its velocity from the centre of mass to the orig
 
     CHECK(reading.mass.mass == 1000);
     CHECK(close(reading.mass.center_of_mass, {0.4, -0.1, 0.05}, 1e-12));
-    CHECK(close(reading.state.position, {10, 20, 30}, 1e-9));
+    // As exactly as a rotation in single precision places a centre of mass 40 cm away.
+    CHECK(close(reading.state.position, {10, 20, 30}, 1e-7));
     // The centre of mass is at (0.1, 0.4, 0.05) from the origin in the world, and moves at
     // w x r = (-0.8, 0.2, 0) relative to it.
     CHECK(close(reading.state.velocity, {5.8, -0.2, 0}, 1e-6));
@@ -386,6 +387,102 @@ TEST_CASE("A small ship docks far from the middle of a giant that hardly turns")
     }
     CHECK(giant.body.orientation.plain() == fake::FQuat(odd_angle).plain());
     CHECK(late == 0);
+}
+
+TEST_CASE("A giant that turns stays in place, however far off its origin is") {
+    // Only its spin is held. 15 km from the centre of mass, the rounding of each rotation moves
+    // the origin by millimetres.
+    const double dt = 1.0 / 60;
+    for (const double rate : {1e-4, 1e-3}) {
+        CAPTURE(rate);
+        Giant g = make_giant(30e3, 0.02);
+        const Vec3 off{15e3, 0, 0};
+        for (Thruster& t : g.ship.thrusters) t.position = t.position + off;
+        g.body.center = centimetres<fake::DVector>(off);
+        g.body.spin = fake::FVector(rotate(odd_angle, {0, 0, rate}));
+        const auto center = [&] {
+            return metres(g.body.position) + arm_of_center(g.body);
+        };
+        const Vec3 start = center();
+        FlightMemory flight;
+        for (int i = 0; i * dt < 300; ++i) {
+            fly_body<fake::DVector, fake::DQuat>(flight, g.body, g.ship, {}, {}, {}, dt, true);
+            g.body.advance(dt);
+        }
+        CHECK(length(center() - start) < 1e-3);
+    }
+}
+
+TEST_CASE("A weak giant falls along with a station that game code moves") {
+    // The game pulls both round a planet, but no order mentions that. The ship can only do a
+    // tenth of it.
+    const double dt = 1.0 / 60, speed = 1000, gravity = 0.01, turning = gravity / speed;
+    const double radius = speed / turning;
+    const auto station_at = [&](double t) {
+        const double a = turning * t;
+        return Vec3{radius * std::sin(a), radius * (std::cos(a) - 1), 0};
+    };
+    Giant g = make_giant(20e3, 1e-3);
+    const Vec3 place{0, 0, 12e3};
+    g.body.position = centimetres<fake::DVector>(place + Vec3{2, -1, 1});
+    g.body.velocity = {speed * 100, 0, 0};
+    FlightOrder order;
+    order.attitude = AttitudeOrder::Hold;
+    order.translation = TranslationOrder::GoToPlace;
+    order.place = {.position = place, .in_frame = true};
+    FlightMemory flight;
+    MotionTrack track({.velocity = {speed, 0, 0}});
+    int late = 0;
+    for (int i = 0; i * dt < 600; ++i) {
+        const double time = i * dt;
+        // The game has moved the station to where it will be after the step.
+        const BodyState seen = track.see(station_at(time + dt), {}, dt);
+        const Vec3 pull = Vec3{-std::sin(turning * time), -std::cos(turning * time), 0} * gravity;
+        g.body.AddForce(fake::DVector(pull * (100 * static_cast<double>(g.body.mass))));
+        Target station{.body = carried_forward(seen, -dt)};
+        station.body.velocity = station.body.velocity - shared_fall(g.body, order, dt);
+        fly_body<fake::DVector, fake::DQuat>(flight, g.body, g.ship, order, {},
+                                             frame_of(station), dt, true);
+        g.body.advance(dt);
+        if (time < 300) continue;
+        late += !flight.result.report.translation.arrived;
+    }
+    CHECK(late == 0);
+    CHECK(close(metres(g.body.position), station_at(600) + place, 0.1));
+}
+
+TEST_CASE("A ship docks at the rim of a station that game code turns") {
+    // The plugin samples the station and gives the port as a point on it.
+    const double dt = 1.0 / 60, rate = 0.02;
+    const Vec3 port{500, 0, 0};
+    const auto station_at = [&](double t) {
+        return Quat::from_axis_angle({0, 0, 1}, rate * t);
+    };
+    fake::Body body = make_body();
+    body.position = centimetres<fake::DVector>(port + Vec3{30, 0, 0});
+    body.velocity = {0, rate * 53000, 0};
+    FlightOrder order;
+    order.attitude = AttitudeOrder::MatchTarget;
+    order.translation = TranslationOrder::GoToTarget;
+    order.control_point = Vec3{-3, 0, 0};
+    FlightMemory flight;
+    MotionTrack track(BodyState{});
+    int late = 0;
+    double off = 0;
+    for (int i = 0; i * dt < 200; ++i) {
+        const BodyState seen = track.see({}, station_at((i + 1) * dt), dt);
+        const Target target{.body = carried_forward(seen, -dt), .point = port};
+        fly_body<fake::DVector, fake::DQuat>(flight, body, make_ship(), order,
+                                             {.attitude = target, .translation = target}, {}, dt,
+                                             true);
+        body.advance(dt);
+        if (i * dt < 100) continue;
+        late += !flight.result.report.translation.arrived;
+        off = std::fmax(off, length(point_of(body, *order.control_point) -
+                                    rotate(station_at((i + 1) * dt), port)));
+    }
+    CHECK(late == 0);
+    CHECK(off < 0.05);
 }
 
 TEST_CASE("The watch over a spin finds what single precision makes of it") {
