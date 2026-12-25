@@ -1,13 +1,16 @@
 // Questions about what a ship can do. Meant for design time and occasional use, not for
-// every tick. Movable thrusters are assumed to sit at their nominal direction.
+// every tick, except for estimate_stop(). That one also counts on movable thrusters to move. For
+// the others they are assumed to sit at their nominal direction.
 #pragma once
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 
+#include "jetselect/command.h"
 #include "jetselect/result.h"
 #include "jetselect/ship.h"
+#include "jetselect/state.h"
 
 namespace jetselect {
 
@@ -65,5 +68,27 @@ JETSELECT_API double estimate_turn_time(const Ship& ship, Vec3 axis, double angl
 // Seconds to change velocity by `delta_v` (m/s, body frame) without turning.
 // Infinity if the ship cannot; NaN if the input is invalid.
 JETSELECT_API double estimate_velocity_change_time(const Ship& ship, Vec3 delta_v);
+
+// "If I order a stop now, how far will I travel?"
+struct StoppingEstimate {
+    Status status = Status::Ok;
+    double distance = 0;  // m, that the centre of mass travels
+    double time = 0;      // s
+
+    constexpr bool operator==(const StoppingEstimate&) const = default;
+};
+// How far ahead a point has to be for a go_to() to stop there without flying past, if it is ordered
+// now, with this attitude and the present speed as max_speed. `target_velocity` is that of the
+// point. Distance, direction of travel and speed are all as seen from the point.
+//
+// With Attitude::automatic() this counts turning the main engine round, otherwise only what the
+// thrusters can do in the attitude given. It has some in hand: most ships could do with 5 to 20 %
+// less. Do not cut it finer than this, but see docs/limitations.md for ships that need more.
+//
+// Zero if the ship is at rest already. Infinity, and Status::Underactuated, if it cannot stop. NaN,
+// and Status::InvalidInput, if the input is invalid. Takes two or three times as long
+// as a step(), so once per tick is fine, but not for every ship with a hundred thrusters.
+JETSELECT_API StoppingEstimate estimate_stop(const Ship& ship, const BodyState& state,
+                                             const Attitude& attitude, Vec3 target_velocity = {});
 
 }  // namespace jetselect

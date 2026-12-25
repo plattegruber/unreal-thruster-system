@@ -127,4 +127,13 @@ jetselect::Wrench fly(FlightMemory& flight, const jetselect::Ship& ship, const B
     return net_wrench(flight.ship, flight.result);
 }
 
+jetselect::StoppingEstimate stopping_estimate(const jetselect::Ship& ship, const BodyReading& self,
+                                              const FlightOrder& order, const Targets& targets,
+                                              const Frame& frame) {
+    jetselect::Ship now = ship;
+    now.body = self.mass;
+    const jetselect::Command command = make_command(order, self.state, targets, frame, {});
+    return jetselect::estimate_stop(now, relative_to(frame, self.state), command.attitude);
+}
+
 }  // namespace jetselect_unreal

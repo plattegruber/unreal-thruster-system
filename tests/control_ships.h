@@ -170,6 +170,34 @@ inline Ship steerable_ship(Random& random, bool engine) {
     }
 }
 
+// A hull of solid stone, 30 km long if not told otherwise. The engine gives it 0.01 m/s², and the
+// jets turn it round in three hours. They also push it about a little, at 0.0003 m/s².
+inline Ship stone_hull(double length = 30e3, double width = 5e3, double half_turn = 3 * 3600.0,
+                       double engine = 0.01) {
+    const double mass = 2700 * length * width * width;
+    const double across = mass * (length * length + width * width) / 12;
+    const double jet = 4 * across * pi / (half_turn * half_turn) / (2 * length) / 0.8;
+    Ship ship{.body = {.mass = mass,
+                       .inertia = Mat3::diagonal(across, across, mass * width * width / 6)}};
+    ship.thrusters.push_back(
+        {.position = {0, 0, -length / 2}, .direction = {0, 0, 1}, .max_thrust = mass * engine});
+    for (const double end : {-length / 2, length / 2}) {
+        for (const double side : {-width / 2, width / 2}) {
+            for (const double way : {-1.0, 1.0}) {
+                const auto add = [&](Vec3 position, Vec3 direction) {
+                    ship.thrusters.push_back(
+                        {.position = position, .direction = direction, .max_thrust = jet});
+                };
+                add({side, 0, end}, {way, 0, 0});
+                add({0, side, end}, {0, way, 0});
+                add({side, 0, end}, {0, way, 0});
+                add({side, 0, end}, {0, 0, way});
+            }
+        }
+    }
+    return ship;
+}
+
 // How often a goal that was reported as reached stopped being so.
 inline int lost_arrivals(const sim::Run& run, GoalProgress Report::*goal) {
     int lost = 0;

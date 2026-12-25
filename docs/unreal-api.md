@@ -82,6 +82,12 @@ speed. Without it the stick sets a push, and the ship drifts when it is released
 - `GetLayoutReport`: the largest force, torque and acceleration along each axis, and a list of
   problems in words. Only the thrusters that are still on the ship's body count. It can be slow
   for ships with many thrusters, see Costs below.
+- `GetStoppingDistance`: "if I order a stop now, how far will I travel?", in cm. How far ahead a point
+  has to be for `GoTo`, with `MaxSpeed` at the present speed, to stop there without flying past. It uses the
+  present attitude order, `bTurnToBurn` and `MaxTurnRate`, and measures relative to the
+  `ReferenceFrame`. -1 if the ship cannot stop, or has no body, so check for that before you compare it
+  with a distance. Use it to warn the player, or to order the stop when the time has come. It has a
+  little in hand for most ships, but see [known limitations](limitations.md#what-to-expect-in-flight).
 - `GetThrusters`: the thrusters in use.
 - `OnArrived`: once per order, when all its goals are reached.
 - `OnSaturationChanged`: the thrusters have become unable, or able again, to do what is asked.
@@ -172,6 +178,9 @@ axis, with warnings in yellow.
   worst 11.
   `MinThrust` and many swivelling thrusters cost far more, up to tens of milliseconds at worst
   with a hundred of them.
+- **`GetStoppingDistance`**, on the game thread, worked out afresh at every call: 0.3 to 0.8 ms in the
+  median at 25 thrusters, up to 1.7 ms at 49, and 1 to 3 ms with over a hundred. For a warning light,
+  a few times a second is plenty.
 - **`GetLayoutReport`**, on the game thread: about 1 ms at 25 thrusters, 5 to 16 ms at 64 and 20 to
   100 ms at 128. Call it at a moment when a hitch does not matter. The answer is kept until the ship
   changes, but with `bFollowMotion` thrusters that is all the time. It only runs by itself if

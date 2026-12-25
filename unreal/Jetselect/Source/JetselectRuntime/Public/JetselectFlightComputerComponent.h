@@ -235,6 +235,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Telemetry")
 	FJetselectLayoutReport GetLayoutReport();
 
+	/** If the ship were told now to stop at a point ahead, with the attitude orders and bTurnToBurn as
+	 *  they are: how far away that point has to be, in cm, for the ship not to fly past it. Measured
+	 *  along its direction of travel, relative to the reference frame. Order GoTo, with MaxSpeed at
+	 *  the present speed, when the point is about this far away. -1 if the ship cannot stop. */
+	UFUNCTION(BlueprintCallable, Category = "Jetselect|Telemetry")
+	double GetStoppingDistance() const;
+
 	/** The thrusters under this computer's control. */
 	UFUNCTION(BlueprintPure, Category = "Jetselect|Telemetry")
 	TArray<UJetselectThrusterComponent*> GetThrusters() const;

@@ -80,6 +80,8 @@ TEST_CASE("no public function allocates") {
         sink += authority(ship, wild).scale;
         sink += estimate_turn_time(ship, {1, 1, 0}, 1) > 0;
         sink += estimate_velocity_change_time(ship, {1, 1, 0}) > 0;
+        const BodyState moving{.velocity = {1, 2, 3}, .angular_velocity = {0.1, 0, 0.1}};
+        sink += estimate_stop(ship, moving, Attitude::automatic()).distance > 0;
         sink += validate(ship).ok() + validate(broken).ok() + validate(command).ok() +
                 validate(BodyState{}).ok();
         sink += describe(Problem::NotFinite)[0];

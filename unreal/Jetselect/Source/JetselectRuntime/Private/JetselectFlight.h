@@ -138,7 +138,13 @@ jetselect::Wrench fly(FlightMemory& flight, const jetselect::Ship& ship, const B
                       const FlightOrder& order, const Targets& targets, const Frame& frame,
                       double dt);
 
-// The same, from reading the body to pushing it. Without `apply` it only works out the push.
+// How far the ship would travel, seen from the frame, if it were told now to stop there. It would
+// have the attitude that it has been ordered to have.
+jetselect::StoppingEstimate stopping_estimate(const jetselect::Ship& ship, const BodyReading& self,
+                                              const FlightOrder& order, const Targets& targets,
+                                              const Frame& frame);
+
+// The same as fly(), from reading the body to pushing it. Without `apply` it only works out the push.
 template <class Vector, class Quaternion, class Body>
 void fly_body(FlightMemory& flight, Body& body, const jetselect::Ship& ship,
               const FlightOrder& order, const Targets& targets, const Frame& frame, double dt,

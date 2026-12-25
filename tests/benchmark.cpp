@@ -148,6 +148,18 @@ static void fly(const char* name, const Ship& ship, bool automatic) {
     samples.print(name);
 }
 
+// Asked at every tick of a turn while cruising.
+static void ask_for_stop(const char* name, const Ship& ship, const Attitude& attitude) {
+    Samples samples;
+    BodyState state{.velocity = {3, 5, 90}};
+    for (int tick = 0; tick < 2000; ++tick) {
+        state.orientation = Quat::from_axis_angle({1, 2, 3}, 0.003 * tick);
+        state.angular_velocity = Vec3{1, 2, 3} * (0.00002 * tick);
+        samples.add([&] { return estimate_stop(ship, state, attitude).distance; });
+    }
+    samples.print(name);
+}
+
 static void fly_all(int boxes) {
     const Ship ship = nested_boxes(boxes, true);
     Ship gimbaled = ship, pulsed = ship, coarse = ship;
@@ -162,6 +174,10 @@ static void fly_all(int boxes) {
     fly("the same, gimbaled engine", gimbaled, true);
     fly("the same, on/off jets", pulsed, true);
     fly("the same, min_thrust jets", coarse, true);
+    const Attitude ahead = Attitude::point({.body_axis = {0, 0, 1}, .toward = {0, 0, 1}});
+    ask_for_stop("estimate_stop, nose held", ship, ahead);
+    ask_for_stop("estimate_stop, automatic", ship, Attitude::automatic({.preferred = ahead}));
+    ask_for_stop("the same, gimbaled engine", gimbaled, Attitude::automatic({.preferred = ahead}));
 }
 
 int main() {

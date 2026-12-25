@@ -10,8 +10,10 @@
 //
 // Inside this file vectors are along body axes unless a name says otherwise.
 #include <cmath>
+#include <limits>
 
 #include "attainable.h"
+#include "jetselect/analysis.h"
 #include "jetselect/step.h"
 #include "jetselect/validate.h"
 #include "layout.h"
@@ -659,6 +661,14 @@ struct AttitudePlan {
     Vec3 target_rate{};
     Vec3 spin{};            // rad/s, that will go on once the turn is done
     double time_to_go = 0;  // s, of the turn
+    // How the turn is planned to go on, for estimate_stop().
+    double closing = 0;         // rad/s, towards the goal
+    Vec3 across{};              // rad/s, any other way
+    bool tumbling = false;      // too fast to stop there within a few turns
+    double push = 0;            // rad/s², to speed up with
+    double brake = 0;           // rad/s², to slow down with, leaving the margin
+    double fastest = infinity;  // rad/s
+    Response response{};
     GoalProgress progress{};
     Status status = Status::Ok;
 };
@@ -752,6 +762,9 @@ AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, con
                 // A heavy ship turns on for a while before it stops.
                 plan.time_to_go = plan.progress.time_to_go;
                 plan.rotation = excess * (0.5 * plan.time_to_go);
+                plan.closing = length(excess);
+                plan.push = plan.brake = authority;
+                plan.response = response;
             }
             // No tolerance is given for these, so go by what is slow for this ship. The second
             // part only serves to ignore rounding error about an axis it cannot turn about.
@@ -833,6 +846,7 @@ AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, con
     demand.together = !(along < 0 && closing > 0);
     if (0.5 * dot(excess, excess) > tumbling_turns * 2 * pi * brake && brake > 0) {
         // It will go round and round before it stops, so where the goal is now does not matter yet.
+        plan.tumbling = true;
         demand = {.first = normalized(excess) *
                            -correction(length(excess), brake, response, wanted.reaction),
                   .second = {}};
@@ -850,6 +864,12 @@ AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, con
         plan.torque = deliver_torque(craft, demand, share);
     }
     plan.acceleration = craft.inverse_inertia * (plan.torque - craft.gyroscopic);
+    plan.closing = closing;
+    plan.across = across;
+    plan.push = push;
+    plan.brake = brake;
+    plan.fastest = fastest;
+    plan.response = response;
 
     Vec3 rate_error = excess;
     if (goal.mode == AttitudeMode::Point) {
@@ -1870,6 +1890,12 @@ bool steers_by_swivelling(const Craft& craft) {
     return false;
 }
 
+// The share of the torque that turning may take while the ship is pushing as well.
+double share_of_torque(Priority priority) {
+    if (priority == Priority::Balanced) return 0.5;
+    return priority == Priority::ForceFirst ? 0.25 : 1;
+}
+
 void make_craft(const Ship& ship, const BodyState& state, const Memory& memory, double dt,
                 Craft& craft) {
     bool swivels = false;
@@ -1935,6 +1961,152 @@ Memory usable_memory(const Memory& saved, double dt) {
     return memory;
 }
 
+// ---- How far it takes to stop --------------------------------------------------------------
+
+// A ship is likely to be turning some other way too when the order comes, which it stops first.
+struct TurnAhead {
+    AttitudePlan plan{};
+    double delay = 0;  // s, until that is stopped
+};
+
+// Leaves the craft as it will be by then.
+TurnAhead plan_turn_ahead(Craft& craft, const Attitude& goal, double share) {
+    const Memory none;
+    Memory memory;
+    TurnAhead turn{.plan = plan_attitude(craft, goal, share, none, memory)};
+    const AttitudePlan& plan = turn.plan;
+    const double brake = plan.brake / craft.margin;
+    if (!names_a_heading(goal) || !(brake > 0)) return turn;
+    // If it swings past the goal, or away from it, all of the turning has to stop first.
+    const bool misses = plan.tumbling || plan.closing < 0 ||
+                        0.5 * plan.closing * plan.closing > brake * length(plan.rotation);
+    Vec3 spin = misses ? craft.rate - plan.spin : plan.across;
+    if (goal.mode == AttitudeMode::Point) {
+        const Vec3 axis = normalized(goal.body_axis);
+        spin = spin - axis * dot(spin, axis);
+    }
+    const double angle = 0.5 * dot(spin, spin) / brake;
+    if (!(angle > 0.05)) return turn;
+    turn.delay = length(spin) / brake;
+    craft.rate = craft.rate - spin;
+    craft.to_body = conjugate(Quat::from_rotation_vector(normalized(spin) * angle)) * craft.to_body;
+    craft.gyroscopic = cross(craft.rate, craft.inertia * craft.rate);
+    turn.plan = plan_attitude(craft, goal, share, none, memory);
+    return turn;
+}
+
+struct Glide {
+    double distance = 0;  // m
+    double time = 0;      // s
+    double astray = 0;    // share of the speed that braking at an angle turns aside
+};
+
+// Flies the turn ahead, about its one axis, and stops the ship from `speed` as soon as and as hard
+// as that allows. `available(left, acceleration)` is the braking acceleration to be had with `left`
+// rad still to turn and that angular acceleration, `wait` how long it takes to come about.
+template <class Available>
+Glide fly_ahead(const TurnAhead& turn, double margin, double speed, double wait,
+                const Available& available) {
+    const AttitudePlan& plan = turn.plan;
+    Glide glide;
+    const double start = speed;
+    const auto pass = [&](double braking, double time) {
+        if (braking > 0) time = smaller(time, speed / braking);
+        glide.distance += (speed - 0.5 * braking * time) * time;
+        glide.time += time;
+        speed = braking * time < speed ? speed - braking * time : 0;
+    };
+    double left = length(plan.rotation), rate = plan.closing;
+    if (left > 0 && !(plan.time_to_go < infinity)) return {infinity, infinity, 0};
+    if (turn.delay > 0) pass(available(left, 0), turn.delay);
+    const double step = plan.time_to_go / 100;
+    double braking = 0;
+    for (int i = 0; i < 400 && speed > 0 && step > 0 && std::abs(left) > 1e-3; ++i) {
+        const double pace = approach(std::abs(left), plan.brake, plan.response).speed;
+        const double wanted = std::copysign(smaller(pace, plan.fastest), left);
+        const double change =
+            clamp_to(wanted - rate, -plan.brake / margin * step, plan.push * step);
+        const double able = available(std::abs(left), change / step);
+        rate += change;
+        left -= rate * step;
+        braking += (able - braking) * step / (step + wait);
+        const double before = speed;
+        pass(braking, step);
+        glide.astray += (before - speed) / start * std::abs(left);
+    }
+    if (!(speed > 0)) return glide;
+
+    double lasting = available(0, 0);
+    if (lasting > 0) pass(0, wait * larger(0, 1 - braking / lasting));
+    const double spin = length(plan.spin);
+    if (spin * speed > 0.1 * lasting) {
+        // It goes on turning while it brakes. After one turn, count on the mean.
+        constexpr int parts = 8;
+        double sum = 0;
+        for (int i = 0; i < parts && speed > 0; ++i) {
+            const double now = available((i + 0.5) * -2 * pi / parts, 0);
+            pass(now, 2 * pi / parts / spin);
+            sum += now;
+        }
+        lasting = sum / parts;
+    }
+    if (speed > 0 && !(lasting > 0)) return {infinity, infinity, 0};
+    pass(lasting, infinity);
+    return glide;
+}
+
+// The main engine is turned round to brake. It fires once it points nearly the right way.
+Glide stop_with_engine(Craft craft, const Attitude& attitude, Vec3 course, double speed,
+                       Vec3 strongest) {
+    const Vec3 nose = normalized(strongest);
+    const Attitude round = Attitude::point(
+        {.body_axis = nose, .toward = -course, .max_rate = attitude.max_rate});
+    const TurnAhead turn = plan_turn_ahead(craft, round, 1);
+    const Push push = push_along(craft, {}, {.force = nose * craft.mass, .torque = {}});
+    const double wait = push.ready + 0.5 * push.build_up;
+    const double most = length(strongest) / craft.mass;
+    const auto engine = [&](double left, double) {
+        return most * clamp_to(2 - 2 * left / 0.3, 0, 1);
+    };
+    Glide glide = fly_ahead(turn, craft.margin, speed, wait, engine);
+    // A short burn is half over by the time the ship points quite right. Putting that right takes
+    // longer. How much longer comes from test flights.
+    const double longer = 1 + 1.8 * larger(0, glide.astray - 0.08);
+    glide.distance *= longer;
+    glide.time *= longer;
+    return glide;
+}
+
+struct JetStop {
+    Glide glide{};
+    Vec3 back{};  // the direction to brake in, along body axes, once the ship has turned
+};
+
+// All thrusters brake as well as they can in the attitude asked for, and on the way there.
+JetStop stop_as_it_is(Craft craft, const Attitude& attitude, double share, Vec3 course,
+                      double speed) {
+    const TurnAhead turn = plan_turn_ahead(craft, attitude, share);
+    const Vec3 axis = normalized(turn.plan.rotation), spin = normalized(turn.plan.spin);
+    const Vec3 back = turned(-turn.plan.rotation, -craft.body(course));
+    const Push push = push_along(craft, {}, {.force = back * craft.mass, .torque = {}});
+    // Looking up what there is takes longest by far, so do that only when it has changed.
+    double able = 0, looked_at = infinity, turning = 0;
+    const auto jets = [&](double left, double acceleration) {
+        if (left > 0 && std::abs(left - looked_at) < 0.25 * left + 0.03 &&
+            std::abs(acceleration - turning) <= 0.5 * turn.plan.push) {
+            return able;
+        }
+        looked_at = left;
+        turning = acceleration;
+        const Vec3 way = turned(left < 0 ? spin * left : axis * left, back);
+        const Vec3 torque = craft.inertia * axis * acceleration;
+        able = larger(0, usable_scale(craft, craft.layout, {.force = {}, .torque = torque},
+                                      {.force = way * craft.mass, .torque = {}}));
+        return able;
+    };
+    return {fly_ahead(turn, craft.margin, speed, push.ready + 0.5 * push.build_up, jets), back};
+}
+
 }  // namespace
 }  // namespace detail
 
@@ -1955,9 +2127,7 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
     make_craft(ship, state, memory, dt, craft);
 
     const bool moving = command.translation.mode != TranslationMode::Free;
-    double share = 1;
-    if (moving && ship.settings.priority == Priority::Balanced) share = 0.5;
-    if (moving && ship.settings.priority == Priority::ForceFirst) share = 0.25;
+    double share = moving ? share_of_torque(ship.settings.priority) : 1;
 
     // The ship may have to turn to get where it should go.
     Attitude heading = command.attitude;
@@ -2023,6 +2193,52 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
     result.translation = translation.progress;
     result.status = attitude.status != Status::Ok ? attitude.status : translation.status;
     return result;
+}
+
+StoppingEstimate estimate_stop(const Ship& ship, const BodyState& state, const Attitude& attitude,
+                               Vec3 target_velocity) {
+    using namespace detail;
+
+    Command order{.attitude = attitude,
+                  .translation = Translation::go_to({.target = {.velocity = target_velocity}})};
+    if (!validate(ship).ok() || !validate(state).ok() || !validate(order).ok()) {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        return {.status = Status::InvalidInput, .distance = nan, .time = nan};
+    }
+    const Memory none;
+    Craft craft;
+    make_craft(ship, state, none, 1.0 / 60, craft);
+    const Vec3 velocity = craft.velocity - target_velocity;
+    const double speed = length(velocity);
+    if (!(speed > 0)) return {};
+    const Vec3 course = normalized(velocity);
+    const double share = share_of_torque(ship.settings.priority);
+
+    const JetStop jets = stop_as_it_is(craft, attitude, share, course, speed);
+    Glide best = jets.glide;
+    const Vec3 strongest = strongest_push(craft.layout);
+    if (attitude.serve_translation && !(strongest == Vec3{})) {
+        const Glide engine = stop_with_engine(craft, attitude, course, speed, strongest);
+        const double least = smaller(best.distance, engine.distance);
+        if (engine.distance < infinity) {
+            // Would it turn the engine round if it came late? If the attitude asked for has the
+            // engine point that way, it uses it anyway.
+            const bool there = engine.distance <= least &&
+                               angle_from_to(jets.back, normalized(strongest)) < 0.3;
+            Memory memory;
+            order.translation.max_speed = speed;
+            order.translation.target.position = craft.center + course * (0.7 * least);
+            if (there || plan_burn(craft, order, ship, strongest, share, none, memory).on) {
+                best = engine;
+            }
+        }
+    }
+    if (!(best.distance < infinity)) {
+        return {.status = Status::Underactuated, .distance = infinity, .time = infinity};
+    }
+    // No flight goes quite as well as planned, and to be late is worse than to be early.
+    constexpr double in_hand = 0.88;
+    return {.status = Status::Ok, .distance = best.distance / in_hand, .time = best.time / in_hand};
 }
 
 }  // namespace jetselect

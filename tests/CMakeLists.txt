@@ -32,6 +32,7 @@ add_executable(jetselect_tests
   test_sim.cpp
   test_passing.cpp
   test_solver.cpp
+  test_stopping.cpp
   test_validate.cpp)
 target_link_libraries(jetselect_tests PRIVATE
   jetselect::jetselect jetselect_warnings Catch2::Catch2WithMain)

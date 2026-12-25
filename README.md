@@ -56,6 +56,7 @@ ordered together: it does not fire the main engine before that helps.
 | Stop as soon as you can | `Translation::velocity`, with zero | `SetTargetVelocity` |
 | Stop at that point | `Translation::go_to` | `GoTo` |
 | Bring this hatch to that port | `Translation::go_to` with a `control_point` | `GoToComponent` |
+| To know how far a stop would take | `estimate_stop` | `GetStoppingDistance` |
 
 ```cpp
 // Cruise at 100 m/s along `course`. The ship may turn round if that makes it quicker.
@@ -68,6 +69,16 @@ order.translation = js::Translation::go_to({.target = {.position = stop_here}, .
 
 // Done when result.report.translation.arrived is true.
 ```
+
+"If I order a stop now, how far will I travel?" Ask at any time, for example to warn the player or to
+show where braking has to begin:
+
+```cpp
+const js::StoppingEstimate stop = js::estimate_stop(ship, state, heading);
+if (js::length(stop_here - state.position) < 1.05 * stop.distance) { /* order it now */ }
+```
+
+[examples/08_stop_in_time.cpp](examples/08_stop_in_time.cpp) flies exactly that.
 
 What to expect:
 
@@ -88,9 +99,12 @@ What to expect:
 - **Set `max_speed` to your cruising speed** when you order a stop at a point. Without it the ship speeds
   up first, to get there sooner.
 - **Order the stop in good time.** If it is too late, the ship flies past the point and comes back, and
-  the report says `Ok` all along. The same tug with its nose held cannot stop within 20 km: it went
-  48 km past. Do not use the ship's present position as the point either: to stop as soon as
-  possible, ask for zero velocity.
+  the report says `Ok` all along. `estimate_stop` tells you beforehand: at 100 m/s the tug needs
+  1.3 km if it may turn round, and 77 km with its nose held. Told to stop within 20 km all the same, it
+  went 48 km past. Most ships could do with a little less than the estimate, but
+  [some need more](docs/limitations.md#what-to-expect-in-flight), so add to it if a collision would
+  matter. Do not use the ship's present position as the point: to stop as soon as possible,
+  ask for zero velocity.
 - **Big ships are slow, and that is the idea.** A stone hull of 30 km with modest engines takes 2 hours to
   stop from 5 m/s. It takes 3 to turn round, so turning does not always pay. Engines that point
   forward help.
@@ -122,7 +136,7 @@ The tests download Catch2. Use `-DJETSELECT_BUILD_TESTS=OFF` to build without it
 
 - [docs/limitations.md](docs/limitations.md): what it does not do, and what may surprise you
 - [docs/api.md](docs/api.md): the API, its conventions, guarantees, limits and costs
-- [examples/](examples): seven short programs that fly, one per use
+- [examples/](examples): eight short programs that fly, one per use
 - [docs/unreal-setup.md](docs/unreal-setup.md): install the plugin and fly a first ship
 - [docs/unreal-api.md](docs/unreal-api.md): components, functions and settings of the plugin
 - [tests/test_missions.cpp](tests/test_missions.cpp): whole flights, from docking to a 100 km ship

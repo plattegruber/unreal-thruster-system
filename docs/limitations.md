@@ -106,9 +106,24 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
 
 ## What to expect in flight
 
-- **If a `go_to` comes too late to stop in time, nothing warns you.** The ship flies past, comes back, and
-  reports `Ok` all along. The tug, at 100 m/s and told to stop 300 m ahead, went 834 m past.
+- **If a `go_to` comes too late to stop in time, the report does not say so.** The ship flies past, comes
+  back, and reports `Ok` all along. The tug, at 100 m/s and told to stop 300 m ahead, went 834 m past.
   With its nose held, and so only small jets to brake with, it went 48 km past a point 20 km ahead.
+  Ask `estimate_stop` (`GetStoppingDistance` in the plugin) first.
+- **`estimate_stop` is an estimate.** We flew the tug and hulls of 30 and 100 km from many starts: they
+  stopped in time from the estimated distance, and flew past from 0.8 of it. Outside those:
+  - **Lopsided ships.** Of 240 random ones, up to a thousand times weaker one way than another and half
+    of them spinning, 26 needed more room than estimated, 16 of these over 10 % more. Four of
+    those went a few per cent too far from whatever distance the stop was ordered. 36 would have
+    stopped from less than 0.8 of the estimate. In several of the bad ones the engine pushes the ship
+    round about as hard as its jets can turn it.
+  - **Swivelling pods beside a main engine, with `Attitude::automatic`:** the ship can need several times the
+    distance. `go_to` may change its mind halfway and turn the engine round after all, too late. With
+    its nose held such a ship stops as estimated.
+  - **A ship that is turning while its order is `hold` or `free`** needs less: down to 0.7 and 0.4 times the
+    estimate for the tug, since it brakes at an angle that is hard to foresee.
+  - It assumes 60 ticks a second, thrusters that start from rest, and that nothing else pushes the
+    ship or the point.
 - `time_to_go` is an estimate. For a ship that cruises straight at its point it was within 3 %. With
   `Attitude::automatic` it leaves out sideways motion: with 46 degrees to go round it was 10 % short.
   A ship that is about to fly past can be 30 % out.

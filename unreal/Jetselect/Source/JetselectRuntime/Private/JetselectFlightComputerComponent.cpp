@@ -249,6 +249,19 @@ namespace
 		return Mass;
 	}
 
+	/** As the game thread sees it, which is as it was after the last physics step. */
+	BodyReading ReadBody(const FBodyInstance& Body)
+	{
+		BodyReading Reading;
+		Reading.mass = ReadMass(Body);
+		const FTransform World = Body.GetUnrealWorldTransform();
+		const jetselect::Quat Orientation = rotation(World.GetRotation());
+		Reading.state = jetselect::BodyState::from_center_of_mass(
+			metres(World.GetLocation()) + rotate(Orientation, Reading.mass.center_of_mass), metres(Body.GetUnrealWorldVelocity()),
+			Orientation, plain(Body.GetUnrealWorldAngularVelocityInRadians()), Reading.mass);
+		return Reading;
+	}
+
 	AttitudeOrder Convert(EJetselectAttitudeMode Mode)
 	{
 		switch (Mode)
@@ -365,6 +378,7 @@ struct FJetselectFlight
 	FJetselectLayoutReport LayoutReport;
 
 	FJetselectTracked Track(const USceneComponent* Component, FSampler& Sampler, double FrameEnd, double DeltaTime) const;
+	std::optional<Target> Look(const USceneComponent* Component, const FSampler& Sampler, double DeltaTime) const;
 };
 
 FJetselectTracked FJetselectFlight::Track(const USceneComponent* Component, FSampler& Sampler, double FrameEnd, double DeltaTime) const
@@ -413,6 +427,28 @@ FJetselectTracked FJetselectFlight::Track(const USceneComponent* Component, FSam
 		Sampler.Track = MotionTrack(Out.Sampled);
 	}
 	return Out;
+}
+
+/** How something moves right now, for questions between physics steps. Leaves the sampler as it is. */
+std::optional<Target> FJetselectFlight::Look(const USceneComponent* Component, const FSampler& Sampler, double DeltaTime) const
+{
+	FSampler Copy = Sampler;
+	const FJetselectTracked Tracked = Track(Component, Copy, 0, DeltaTime);
+	if (!Tracked.bValid)
+	{
+		return std::nullopt;
+	}
+	Target Seen;
+	Seen.point = Tracked.Point;
+	Seen.rotation = Tracked.Rotation;
+	Seen.body = Tracked.Sampled;
+	if (const FBodyInstance* Body = Tracked.Proxy ? FindBodyOf(Component) : nullptr)
+	{
+		const BodyReading Reading = ReadBody(*Body);
+		Seen.body = Reading.state;
+		Seen.center_of_mass = Reading.mass.center_of_mass;
+	}
+	return Seen;
 }
 
 UJetselectFlightComputerComponent::UJetselectFlightComputerComponent()
@@ -1233,6 +1269,29 @@ TArray<UJetselectThrusterComponent*> UJetselectFlightComputerComponent::GetThrus
 		}
 	}
 	return Result;
+}
+
+double UJetselectFlightComputerComponent::GetStoppingDistance() const
+{
+	jetselect::Ship Ship;
+	TArray<UJetselectThrusterComponent*> Thrusters;
+	const FBodyInstance* Body = DescribeShip(Ship, Thrusters);
+	if (Body == nullptr)
+	{
+		return -1;
+	}
+	const FJetselectFlight& F = *Flight;
+	const double DeltaTime = FMath::Max(GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.0, 0.001);
+	const USceneComponent* FrameRoot = ReferenceFrame ? ReferenceFrame->GetRootComponent() : nullptr;
+	const std::optional<Target> Around = F.Look(FrameRoot, F.FrameSampler, DeltaTime);
+	const FlightOrder Order = MakeOrder(*Body, Around.has_value());
+	Targets Seen;
+	if (follows_target(Order.attitude))
+	{
+		Seen.attitude = F.Look(Command.AttitudeTarget.Get(), F.AttitudeSampler, DeltaTime);
+	}
+	const jetselect::StoppingEstimate Stop = stopping_estimate(Ship, ReadBody(*Body), Order, Seen, Around ? frame_of(*Around) : Frame());
+	return jetselect::is_finite(Stop.distance) ? centimetres(Stop.distance) : -1;
 }
 
 FJetselectLayoutReport UJetselectFlightComputerComponent::GetLayoutReport()

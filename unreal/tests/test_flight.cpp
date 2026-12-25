@@ -250,6 +250,52 @@ TEST_CASE("A moving reference frame does not change how the ship flies") {
     CHECK(close(center, {80 * 60.0, 20, 0}, 1.5));
 }
 
+TEST_CASE("The stopping distance holds, also in a moving reference frame") {
+    // A freighter of 100 m flies nose first at 40 m/s past a station, which itself moves at 80 m/s.
+    const Vec3 course = rotate(odd_angle, {1, 0, 0});
+    const Frame frame{.position = {7, 8, 9}, .velocity = {0, 80, 0}};
+    Giant g = make_giant(100, 0.2, 5);
+    const Vec3 velocity = course * 40 + frame.velocity;
+    g.body.velocity = {static_cast<float>(velocity.x * 100), static_cast<float>(velocity.y * 100),
+                       static_cast<float>(velocity.z * 100)};
+    FlightOrder order;
+    order.attitude = AttitudeOrder::PointAlong;
+    order.aim = course;
+    order.max_speed = 40;
+    order.position_tolerance = 1;
+    const double held = stopping_estimate(g.ship, read_body(g.body), order, {}, frame).distance;
+    order.turn_to_burn = true;
+    const double turning = stopping_estimate(g.ship, read_body(g.body), order, {}, frame).distance;
+    CAPTURE(held, turning);
+    CHECK(turning < 0.5 * held);
+
+    order.translation = TranslationOrder::GoToPlace;
+    const BodyReading start = read_body(g.body);
+    const Vec3 center =
+        start.state.position + rotate(start.state.orientation, start.mass.center_of_mass);
+    for (const double share : {0.75, 1.02}) {
+        const Vec3 place = center + course * (turning * share) - frame.position;
+        order.place = {.position = place, .in_frame = true};
+        fake::Body body = g.body;
+        FlightMemory flight;
+        const double dt = 1.0 / 30;
+        double past = -infinity;
+        for (int i = 0; i * dt < turning; ++i) {
+            Frame now = frame;
+            now.position = frame.position + frame.velocity * (i * dt);
+            fly_body<fake::DVector, fake::DQuat>(flight, body, g.ship, order, {}, now, dt, true);
+            const BodyReading reading = read_body(body);
+            const Vec3 middle = reading.state.position +
+                                rotate(reading.state.orientation, reading.mass.center_of_mass);
+            past = std::fmax(past, dot(middle - now.position - place, course));
+            if (past > order.position_tolerance || flight.result.report.translation.arrived) break;
+            body.advance(dt);
+        }
+        CAPTURE(share, past);
+        CHECK((past > order.position_tolerance) == (share < 1));
+    }
+}
+
 TEST_CASE("A ship whose target is destroyed neither brakes nor drifts") {
     const double dt = 1.0 / 60;
     const Ship ship = make_ship();

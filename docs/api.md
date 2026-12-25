@@ -108,7 +108,25 @@ tracks progress towards each goal.
 
 `analyze(ship)` gives the pure force and torque available along each axis, and lists
 problems such as an axis nothing can turn. `authority()` answers the same question for one
-mix of force and torque. The two estimates give the time for a turn or a velocity change.
+mix of force and torque. `estimate_turn_time()` and `estimate_velocity_change_time()` give the time
+for a turn or a velocity change.
+
+`estimate_stop(ship, state, attitude, target_velocity)` answers "if I order a stop now, how far will I
+travel?", in metres and seconds. It is the one to ask while flying. The distance is how far ahead on
+the line of travel a point has to be for a `go_to`, ordered now with that attitude and `max_speed` at the
+present speed, to stop there without flying past.
+
+- Pass the attitude that the order will have. With `Attitude::automatic` the estimate counts turning the
+  main engine round, and any turn the ship is making already. With another attitude it counts only
+  what the thrusters can do while the ship takes it up and keeps it.
+- `target_velocity` is that of the point. Speed and distance are as seen from there.
+- It has some in hand. For the ships in our tests the least that would do is 0.8 to 1 times the
+  estimate. [Known limitations](limitations.md#what-to-expect-in-flight) lists the ships for which it is
+  further out, to either side.
+- `distance` is that of the centre of mass. It is infinite, with `Status::Underactuated`, if the ship
+  cannot stop, and NaN for invalid input.
+- `time` is for the braking and the turn before it. The last metres go gently, so `arrived` comes
+  later than that.
 
 ## Guidance helpers (`guidance.h`)
 
@@ -317,6 +335,20 @@ The machine is a noisy one: the same run can take half as long again a minute la
 | 121 | the same with a gimbaled engine | 3252 | 5945 | 9430 |
 | 121 | the same with on/off jets | 2820 | 6079 | 7066 |
 | 121 | the same with jets that have a `min_thrust` of 30 % | 5746 | 13559 | 19924 |
+
+`estimate_stop` for the same ships, in another run. There `go_to` with automatic took 269, 754 and
+1547 in the median.
+
+| Thrusters | | Median | 99 % below | Worst |
+|---|---|---|---|---|
+| 25 | nose held | 260 | 394 | 524 |
+| 25 | with `Attitude::automatic` | 693 | 1059 | 1529 |
+| 25 | the same with a gimbaled engine | 825 | 1481 | 1753 |
+| 49 | nose held | 591 | 836 | 1322 |
+| 49 | with `Attitude::automatic` | 1368 | 2603 | 3227 |
+| 49 | the same with a gimbaled engine | 1693 | 3702 | 3817 |
+| 121 | nose held | 1184 | 1658 | 3601 |
+| 121 | with `Attitude::automatic` | 3150 | 4421 | 4768 |
 
 The other calls, median for random ships: symmetric ones first, then ones with thrusters
 scattered all over.
