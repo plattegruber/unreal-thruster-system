@@ -121,7 +121,7 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
   precision. With automatic, 9 of 1800 stops went more than 1 % of the distance past, all but one of them
   by ships that were spinning when ordered to stop. The worst was 17 %. Closer than 1.1 times, many take
   two to eight times as long as needed, because they have to put the rest right with small jets. One tug
-  that could have stopped within half a second even took 25 s. This is
+  that could have stopped within half a second even took 25 s, ordered at 1.3 times. This is
   most common for a small, slow ship that points nearly the right way already. **A small ship that is
   told to stop in the middle of a turn** can be that slow from a little farther too. Of 30 such stops with
   the tug at 100 m/s, 8 took over 1.4 times as long as needed when ordered at 1.1 times the estimate, up
