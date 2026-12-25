@@ -591,3 +591,72 @@ TEST_CASE("property: what is met is Ok, also a force alone or a torque alone") {
     }
     CHECK(not_ok == 0);
 }
+
+// From issue 1: a 12 m inspection disc with eight strong jets in its plane and sixteen leaning
+// ones above and below, all with traces of rounding in their directions.
+TEST_CASE("property: overloading a symmetric disc does not make the solver give up") {
+    const auto disc = [](double strong) {
+        Ship ship{.body = {.mass = 18400,
+                           .center_of_mass = {0, 0, -0.06},
+                           .inertia = Mat3::diagonal(225768, 225768, 441600)}};
+        const auto add = [&](Vec3 position, Vec3 direction, double cap) {
+            ship.thrusters.push_back(
+                {.position = position, .direction = normalized(direction), .max_thrust = cap});
+        };
+        for (const double y : {1.0, -1.0}) {
+            for (const double x : {-y, y}) {
+                add({x * 0.5268794, y * 5.9718022, 0},
+                    {-x * 0.087886406, -y * 0.9961305033, -3.81e-08}, strong);
+            }
+        }
+        for (const double x : {1.0, -1.0}) {
+            for (const double y : {x, -x}) {
+                add({x * 5.9718022, y * 0.5268794, 0},
+                    {-x * 0.9961304968, -y * 0.0878864799, -7.52e-08}, strong);
+            }
+        }
+        for (const Vec3 corner : {Vec3{1, 1, 0}, Vec3{-1, 1, 0}, Vec3{-1, -1, 0}, Vec3{1, -1, 0}}) {
+            for (const double z : {1.0, -1.0}) {
+                for (const double side : {-1.0, 1.0}) {
+                    const double wide = side < 0 ? 4.1457671 : 3.8897944;
+                    const double high = side < 0 ? 3.8897944 : 4.1457671;
+                    add({corner.x * wide, corner.y * high, z > 0 ? -0.681 : 0.611},
+                        {corner.x * side * 0.2847792052, -corner.y * side * 0.2847792052,
+                         z * 0.9153150324},
+                        10400);
+                }
+            }
+        }
+        return ship;
+    };
+
+    const Ship reported = disc(35800);
+    const double most = analyze(reported).force[2].positive;
+    const Allocation a = allocate(reported, {.force = {0, 0, 1.35 * most}, .torque = {}}, {}, 1.0 / 24);
+    CHECK(a.status == Status::Saturated);
+    CHECK(std::abs(a.achieved.force.z - most) < 1e-6 * most);
+
+    int gave_up = 0;
+    for (unsigned i = 0; i < 300; ++i) {
+        Random random(18'000'000u + i);
+        Ship ship = disc(35800 * random.between(0.2, 3));
+        const double noise = i % 3 == 0 ? 0 : i % 3 == 1 ? 1e-9 : 1e-7;
+        for (Thruster& t : ship.thrusters) {
+            t.direction = normalized(t.direction + random.direction() * noise);
+        }
+        const LayoutReport layout = analyze(ship);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            for (const double sign : {1.0, -1.0}) {
+                const double limit = std::abs(sign > 0 ? layout.force[axis].positive
+                                                       : layout.force[axis].negative);
+                const double size = sign * limit * random.between(1.01, 2.5);
+                const Vec3 force{axis == 0 ? size : 0, axis == 1 ? size : 0, axis == 2 ? size : 0};
+                const Allocation b = allocate(ship, {.force = force, .torque = {}}, {}, 1.0 / 24);
+                gave_up += b.status == Status::IterationLimit;
+                CHECK(length(b.achieved.torque) < 1e-6 * 35800 * 6);
+                CHECK(dot(b.achieved.force, force) / std::abs(size) > limit * (1 - 2e-6));
+            }
+        }
+    }
+    CHECK(gave_up == 0);
+}
