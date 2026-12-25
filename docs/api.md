@@ -121,7 +121,8 @@ present speed, to stop there without flying past.
   what the thrusters can do while the ship takes it up and keeps it.
 - `target_velocity` is that of the point. Speed and distance are as seen from there.
 - It has some in hand. For the ships in our tests the least that would do is 0.8 to 1 times the
-  estimate. [Known limitations](limitations.md#what-to-expect-in-flight) lists the ships for which it is
+  estimate. Still, order the stop from 1.1 times the estimate or more, as nearer than that it can
+  end in small corrections that take long. [Known limitations](limitations.md#what-to-expect-in-flight) lists the ships for which it is
   further out, to either side.
 - `distance` is that of the centre of mass. It is infinite, with `Status::Underactuated`, if the ship
   cannot stop, and NaN for invalid input.
@@ -206,6 +207,9 @@ There is little to tune, and the defaults are meant to be left alone at first.
 - **`arrived`** stays on for a ship that has settled. With automatic, the ship does not turn for
   leftovers inside the tolerance, so choose tolerances you can live with.
 - **`max_rate`** holds for every turn, also those that `Attitude::automatic` decides on.
+- **`tolerance` of an attitude** holds for a ship that is there. While it still has to change speed, it
+  points itself to within 0.3 degrees, whatever the tolerance: small jets would have to make up for an
+  engine that points further aside, and hold it up.
 - **An engine with `min_thrust`** cannot stop more finely than one tick at its lowest thrust. Give
   `go_to` tolerances wider than that or it will keep correcting. The controller does not count on
   such an engine to brake gently, so it brakes in short, strong burns. Once the ship is there,
@@ -320,35 +324,35 @@ The machine is a noisy one: the same run can take half as long again a minute la
 
 | Thrusters | | Median | 99 % below | Worst |
 |---|---|---|---|---|
-| 25 | `go_to` and a turn | 122 | 241 | 495 |
-| 25 | with `Attitude::automatic` | 298 | 684 | 964 |
-| 25 | the same with a gimbaled engine | 546 | 1195 | 1841 |
-| 25 | the same with on/off jets | 344 | 657 | 1107 |
-| 25 | the same with jets that have a `min_thrust` of 30 % | 510 | 1370 | 3508 |
-| 49 | `go_to` and a turn | 181 | 317 | 380 |
-| 49 | with `Attitude::automatic` | 579 | 1219 | 2602 |
-| 49 | the same with a gimbaled engine | 1383 | 2834 | 3750 |
-| 49 | the same with on/off jets | 925 | 2117 | 3906 |
-| 49 | the same with jets that have a `min_thrust` of 30 % | 2069 | 4722 | 6686 |
-| 121 | `go_to` and a turn | 745 | 1493 | 1708 |
-| 121 | with `Attitude::automatic` | 1589 | 5756 | 6398 |
-| 121 | the same with a gimbaled engine | 3252 | 5945 | 9430 |
-| 121 | the same with on/off jets | 2820 | 6079 | 7066 |
-| 121 | the same with jets that have a `min_thrust` of 30 % | 5746 | 13559 | 19924 |
+| 25 | `go_to` and a turn | 87 | 195 | 309 |
+| 25 | with `Attitude::automatic` | 383 | 796 | 885 |
+| 25 | the same with a gimbaled engine | 905 | 1462 | 2405 |
+| 25 | the same with on/off jets | 718 | 1176 | 1368 |
+| 25 | the same with jets that have a `min_thrust` of 30 % | 944 | 2186 | 3370 |
+| 49 | `go_to` and a turn | 211 | 517 | 590 |
+| 49 | with `Attitude::automatic` | 838 | 2459 | 3768 |
+| 49 | the same with a gimbaled engine | 1446 | 2969 | 3893 |
+| 49 | the same with on/off jets | 1072 | 2301 | 2941 |
+| 49 | the same with jets that have a `min_thrust` of 30 % | 2417 | 5752 | 7845 |
+| 121 | `go_to` and a turn | 609 | 1074 | 1494 |
+| 121 | with `Attitude::automatic` | 2131 | 4419 | 6534 |
+| 121 | the same with a gimbaled engine | 3935 | 7005 | 9209 |
+| 121 | the same with on/off jets | 2736 | 5156 | 5713 |
+| 121 | the same with jets that have a `min_thrust` of 30 % | 6446 | 13194 | 23765 |
 
-`estimate_stop` for the same ships, in another run. There `go_to` with automatic took 269, 754 and
-1547 in the median.
+`estimate_stop` for the same ships, in the same run:
 
 | Thrusters | | Median | 99 % below | Worst |
 |---|---|---|---|---|
-| 25 | nose held | 260 | 394 | 524 |
-| 25 | with `Attitude::automatic` | 693 | 1059 | 1529 |
-| 25 | the same with a gimbaled engine | 825 | 1481 | 1753 |
-| 49 | nose held | 591 | 836 | 1322 |
-| 49 | with `Attitude::automatic` | 1368 | 2603 | 3227 |
-| 49 | the same with a gimbaled engine | 1693 | 3702 | 3817 |
-| 121 | nose held | 1184 | 1658 | 3601 |
-| 121 | with `Attitude::automatic` | 3150 | 4421 | 4768 |
+| 25 | nose held | 178 | 272 | 321 |
+| 25 | with `Attitude::automatic` | 846 | 1263 | 1443 |
+| 25 | the same with a gimbaled engine | 1321 | 1695 | 1880 |
+| 49 | nose held | 422 | 670 | 1017 |
+| 49 | with `Attitude::automatic` | 1409 | 2238 | 2585 |
+| 49 | the same with a gimbaled engine | 1982 | 3076 | 4616 |
+| 121 | nose held | 1223 | 1692 | 2684 |
+| 121 | with `Attitude::automatic` | 4163 | 5539 | 9035 |
+| 121 | the same with a gimbaled engine | 5825 | 7784 | 10566 |
 
 The other calls, median for random ships: symmetric ones first, then ones with thrusters
 scattered all over.

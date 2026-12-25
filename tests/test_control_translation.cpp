@@ -635,3 +635,31 @@ TEST_CASE("travel: random ships and trips", "[random]") {
     if (at_rest && attitude.mode == AttitudeMode::Hold)
         CHECK(run.translation.overshoot < 1e-6 * distance);
 }
+
+TEST_CASE("travel: a little drift does not keep strong engines from braking") {
+    // The nose stays ahead. Two strong engines on it brake, and small jets take out the drift.
+    Ship ship = make_tug();
+    for (const double side : {-1.5, 1.5}) {
+        ship.thrusters.push_back(
+            {.position = {side, 0, 5}, .direction = {0, 0, -1}, .max_thrust = 60'000});
+    }
+    const Attitude ahead = Attitude::point({.body_axis = {0, 0, 1}, .toward = {0, 0, 1}});
+    const double stop = estimate_stop(ship, {.velocity = {0, 0, 100}}, ahead).distance;
+    SECTION("to a point a little to the side") {
+        const double aside = GENERATE(0.01, 0.03, 0.1);
+        const double distance = 1.6 * stop;
+        const Command order{.attitude = ahead,
+                            .translation = Translation::go_to(
+                                {.target = {.position = {aside * distance, 0, distance}},
+                                 .max_speed = 100})};
+        const Run run = sim::run(ship, {.velocity = {0, 0, 100}}, always(order), tick, 150);
+        CHECK(run.translation.overshoot < 1);
+        CHECK(run.last.report.translation.arrived);
+    }
+    SECTION("just to stop") {
+        const Run run = sim::run(
+            ship, {.velocity = {5, 0, 100}},
+            always({.attitude = ahead, .translation = Translation::velocity({})}), tick, 60);
+        CHECK(run.body.position.z < 1.2 * stop);
+    }
+}

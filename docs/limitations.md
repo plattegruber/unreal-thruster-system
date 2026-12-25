@@ -110,13 +110,18 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
   back, and reports `Ok` all along. The tug, at 100 m/s and told to stop 300 m ahead, went 834 m past.
   With its nose held, and so only small jets to brake with, it went 48 km past a point 20 km ahead.
   Ask `estimate_stop` (`GetStoppingDistance` in the plugin) first.
-- **`estimate_stop` is an estimate.** We flew the tug and hulls of 30 and 100 km from many starts: they
-  stopped in time from the estimated distance, and flew past from 0.8 of it. Outside those:
+- **`estimate_stop` is an estimate. Order the stop from 1.1 times that distance or more.** Balanced
+  ships stop in time from the estimate itself, and fly past from 0.78 of it. We tried the tug and hulls of
+  5, 30 and 100 km. But close to the estimate a ship with `Attitude::automatic` cuts it fine. Between
+  1 and 1.1 times the estimate the tug went up to 0.9 m past, and about half its stops took 1.3 to 2.7
+  times as long as needed, because it had to put the rest right with its small jets. Outside those:
+  - **An engine that does not push through the centre of mass**, so that the jets have to hold the ship
+    straight. With 1 cm between them the tug does as well as when balanced. A 30 km hull with 300 m
+    between them, which takes 29 % of its jets' torque, went up to 3.9 km past, never more than 2.2 % of
+    the distance, from up to 1.1 times the estimate. From 1.12 times and more it stopped in time.
   - **Lopsided ships.** Of 240 random ones, up to a thousand times weaker one way than another and half
-    of them spinning, 26 needed more room than estimated, 16 of these over 10 % more. Four of
-    those went a few per cent too far from whatever distance the stop was ordered. 36 would have
-    stopped from less than 0.8 of the estimate. In several of the bad ones the engine pushes the ship
-    round about as hard as its jets can turn it.
+    of them spinning, 20 needed more room than estimated, 8 of these over 10 % more, and one of these four
+    times as much. 48 would have stopped from less than 0.8 of the estimate.
   - **Swivelling pods beside a main engine, with `Attitude::automatic`:** the ship can need several times the
     distance. `go_to` may change its mind halfway and turn the engine round after all, too late. With
     its nose held such a ship stops as estimated.
@@ -130,6 +135,14 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
 - **A point off to the side and only just far enough ahead** may take a second approach. The ship first
   turns aside, and then has to brake before it is quite on course. In a test the tug went past by
   0.5 % of its braking distance, and then came back.
+- **A little sideways drift can make a stop with the nose held up to three times as long.** The ship
+  changes speed along a straight line, and weak side jets then set the pace. If strong engines could
+  brake more than three times as hard, it lets them and takes out the drift by itself. `estimate_stop`
+  counts the straight line. The tug with two strong engines on its nose stops from 100 m/s
+  within 500 m, but needs 1360 m if it drifts sideways at 2 m/s, and 500 m again at 5 m/s.
+- **A 30 km hull that is told to turn by 150 degrees or more and to speed up at the same time** takes about
+  15 % longer than it could with `Priority::TorqueFirst`: its jets push early, some of it sideways,
+  and that has to be undone.
 - With `Attitude::automatic` (`bTurnToBurn` in the plugin), the heading you prefer is only taken up when
   the main engine is no longer needed. That can be never if the target keeps speeding up.
 - **For the same reason a ship can reach the dock facing the wrong way, and swing its whole hull round
@@ -140,7 +153,10 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
 - **`go_to` and `hold_station` keep the centre of mass in place, and cargo moves that.** A 100 m
   ship that loaded half its own mass aft slid along by 12 m, a 30 km one by 3.5 km. Give `go_to` a
   `control_point` fixed to the hull, such as its port, and the hull stays put. In the plugin use
-  `GoToComponent` with `MyControlPoint`. `GoTo` and `HoldStation` have no such setting.
+  `GoToComponent` with `MyControlPoint`. `GoTo` and `HoldStation` have no such setting. With
+  `Attitude::automatic` the point is in its place only once the ship has turned back, so `arrived`
+  comes that much later. In 45 trips of a 30 km hull with the point on its bow, none flew past, and
+  they took 4 % longer than without, turning back included.
 - **Do not make a long trip straight to a port on a spinning station.** From the first moment the ship
   copies the port's circling. For 50 km to a port that circled at 5 m/s, a 100 m ship spent 224 m/s
   instead of 133. Go to a point near the station first, and order the port for the last stretch.

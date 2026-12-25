@@ -43,6 +43,7 @@ namespace
 		}
 		else
 		{
+			Result.simulated = false;
 			Result.body = carried_forward(Tracked.Sampled, Time - Tracked.SampleTime);
 			Result.body.velocity = Result.body.velocity - Fall;
 		}

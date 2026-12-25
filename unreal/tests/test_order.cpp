@@ -229,8 +229,23 @@ TEST_CASE("Turning to burn wraps only the orders that allow it") {
     order.attitude = AttitudeOrder::Hold;
     CHECK(make(order).attitude.serve_translation);
     order.attitude = AttitudeOrder::BodyRate;
+    order.body_rate = {0, 0.1, 0};
     CHECK_FALSE(make(order).attitude.serve_translation);
     CHECK(validate(make(order)).ok());
+}
+
+TEST_CASE("A ship flown by hand may turn to burn once the stick is let go and it has an order") {
+    FlightOrder order;
+    order.turn_to_burn = true;
+    order.attitude = AttitudeOrder::BodyRate;  // the rate is zero, as SetPilotInput leaves it
+    for (const TranslationOrder travel : {TranslationOrder::Velocity, TranslationOrder::GoToPlace}) {
+        order.translation = travel;
+        CHECK(make(order).attitude.serve_translation);
+        CHECK(make(order).attitude.mode == AttitudeMode::Hold);
+    }
+    // Still by hand. That velocity is along the ship's own axes, so it would turn with the ship.
+    order.translation = TranslationOrder::BodyVelocity;
+    CHECK_FALSE(make(order).attitude.serve_translation);
 }
 
 TEST_CASE("A sampled body is carried forward, or back, to the moment of the step") {
@@ -365,4 +380,17 @@ TEST_CASE("Places are measured from the reference actor and velocities from its 
     const TargetPoint goal = make(order, {}, frame).translation.target;
     CHECK(close(goal.position, {0, 20, 0}));
     CHECK(close(goal.velocity, {5, 0, 0}));
+}
+
+TEST_CASE("Velocities are measured from the reference actor, not from a pivot that carries it") {
+    // Game code turns a pivot at the world origin with a station 20 km from it.
+    Target station;
+    station.simulated = false;
+    station.body.angular_velocity = {0, 0, 0.005};
+    station.point = {20'000, 0, 0};
+    const Frame frame = frame_of(station);
+    CHECK(close(frame.position, {20'000, 0, 0}));
+    CHECK(close(frame.velocity, {0, 100, 0}));
+    CHECK(close(frame.place_velocity, {}));
+    CHECK(close(frame.place_acceleration, {-0.5, 0, 0}));
 }

@@ -71,6 +71,9 @@ struct Target {
     jetselect::Vec3 center_of_mass{};
     jetselect::Vec3 point{};
     jetselect::Quat rotation{};
+    // Not if game code moves it. Then the body may be a mere pivot, far from what it carries, and
+    // nobody knows the centre of mass.
+    bool simulated = true;
 };
 struct Targets {
     std::optional<Target> attitude = std::nullopt;
@@ -87,7 +90,8 @@ struct Frame {
 };
 
 // The frame of a reference body. Places are measured from the reference point, as the user sees
-// it, but velocities from the centre of mass, the one point that a spin does not swing about.
+// it, but velocities from the centre of mass, the one point that a spin does not swing about. If
+// that is not known, velocities are measured from the reference point too.
 Frame frame_of(const Target& reference);
 
 jetselect::BodyState relative_to(const Frame& frame, const jetselect::BodyState& world);

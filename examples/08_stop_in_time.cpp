@@ -22,7 +22,7 @@ int main() {
     for (int tick = 0; tick <= 60 * 120; ++tick) {
         const double left = js::length(station - state.position);
         const js::StoppingEstimate stop = js::estimate_stop(pilot.ship(), state, attitude);
-        if (!stopping && left < 1.05 * stop.distance) {
+        if (!stopping && left < 1.1 * stop.distance) {
             std::printf("%4.1f s: %4.0f m to go, a stop takes %4.0f m. Stop there.\n", tick * dt,
                         left, stop.distance);
             order.translation = js::Translation::go_to(

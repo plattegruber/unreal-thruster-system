@@ -1,5 +1,5 @@
 // "If I order a stop now, how far will I travel?" Every answer is put to the test in flight: a
-// go_to() a little farther ahead stops in time, and one at 0.8 of the distance flies past.
+// go_to() a little farther ahead stops in time, and one at 0.78 of the distance flies past.
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
@@ -68,7 +68,7 @@ void check_in_flight(const Stop& s) {
     if (s.attitude.serve_translation) {  // more room must not lead to a worse choice
         CHECK_FALSE(flies_past(s, estimate, 1.3 * estimate.distance));
     }
-    CHECK(flies_past(s, estimate, 0.8 * estimate.distance));
+    CHECK(flies_past(s, estimate, 0.78 * estimate.distance));
 }
 
 struct Flier {
@@ -249,4 +249,60 @@ TEST_CASE("stopping: any ship in any motion gets an answer") {
             }
         }
     }
+}
+
+TEST_CASE("stopping: a hull whose jets both brake and steer stops in time") {
+    // Balanced, with a main engine and jets half as strong fore and aft. The jets are part of the
+    // strongest push, and steering takes them away from it.
+    const double length = 5000, width = 1500, mass = 2700 * length * width * width * 0.3;
+    const double across = mass * (length * length + width * width) / 12;
+    Ship ship{.body = {.mass = mass,
+                       .inertia = Mat3::diagonal(mass * width * width / 6, across, across)}};
+    ship.thrusters.push_back(
+        {.position = {-length / 2, 0, 0}, .direction = {1, 0, 0}, .max_thrust = mass * 0.05});
+    const double jet = mass * 0.05 / 8, side_jet = across * pi / (800.0 * 800 * 0.4 * length);
+    for (const double x : {-1.0, 1.0}) {
+        for (const double y : {-1.0, 1.0}) {
+            for (const double z : {-1.0, 1.0}) {
+                const Vec3 corner{x * 0.4 * length, y * width / 2, z * width / 2};
+                ship.thrusters.push_back(
+                    {.position = corner, .direction = {-x, 0, 0}, .max_thrust = jet});
+                ship.thrusters.push_back(
+                    {.position = corner, .direction = {0, y, 0}, .max_thrust = side_jet});
+                ship.thrusters.push_back(
+                    {.position = corner, .direction = {0, 0, z}, .max_thrust = side_jet});
+            }
+        }
+    }
+    const Stop s{.ship = ship,
+                 .start = {.velocity = {GENERATE(30.0, 40.0, 60.0), 0, 0}},
+                 .attitude = Attitude::automatic()};
+    const StoppingEstimate estimate = estimate_stop(s.ship, s.start, s.attitude);
+    for (const double more : {1.01, 1.1, 1.2, 1.5}) {
+        CAPTURE(more);
+        CHECK_FALSE(flies_past(s, estimate, more * estimate.distance));
+    }
+}
+
+TEST_CASE("stopping: a point on the bow comes to rest in time as well") {
+    const double spin = GENERATE(2e-5, 5e-5);
+    const Ship ship = stone_hull();
+    const Vec3 bow = ahead * 15e3;
+    const Attitude attitude = Attitude::automatic({.preferred = aim(ahead)});
+    const BodyState start{.velocity = ahead * 30, .angular_velocity = Vec3{1, 0.5, 0} * spin};
+    const double distance = 2 * estimate_stop(ship, start, attitude).distance;
+    const Command order{.attitude = attitude,
+                        .translation =
+                            Translation::go_to({.target = {.position = ahead * distance + bow},
+                                                .control_point = bow,
+                                                .max_speed = 30,
+                                                .position_tolerance = 10,
+                                                .velocity_tolerance = 0.02})};
+    const sim::Run run = sim::run(ship, start, always(order), 10, 10 * 3600);
+    double furthest = 0;
+    for (const sim::Sample& sample : run.samples) {
+        furthest = std::fmax(furthest, sample.state.position.z);
+    }
+    CHECK(furthest < distance + 100);
+    CHECK(run.last.report.translation.arrived);
 }

@@ -73,13 +73,15 @@ public:
 
 	/** Let the ship turn by itself when that helps the journey, for example to aim a main engine.
 	 *  The attitude order is followed the rest of the time. Turn this on for a ship with one big
-	 *  engine, or it will brake on its small jets alone. */
+	 *  engine, or it will brake on its small jets alone. It does not turn by itself while it follows
+	 *  a turn rate or a velocity along its own axes, as with SetPilotInput. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jetselect")
 	bool bTurnToBurn = false;
 
 	/** Velocities are measured relative to this actor, for example a station that the whole scene
-	 *  moves along with. Empty means the world, also once the actor is destroyed. It is treated as
-	 *  coasting, and its axes stay those of the world even if it spins. */
+	 *  moves along with. That is its centre of mass if it simulates, and its root if not. Empty means
+	 *  the world, also once the actor is destroyed. It is treated as coasting, and its axes stay those
+	 *  of the world even if it spins. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jetselect")
 	TObjectPtr<AActor> ReferenceFrame = nullptr;
 
@@ -205,14 +207,16 @@ public:
 	void Coast();
 
 	/** Keep the centre of mass at a fixed place relative to another actor's root, and the ship at a
-	 *  fixed rotation, turning with it. */
+	 *  fixed rotation, turning with it. If that root is a plain scene component with a simulating mesh
+	 *  under it, relative to the mesh. */
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Orders")
 	void HoldStation(AActor* Target, FVector Offset, FRotator RelativeRotation, double MaxSpeed = 0);
 
 	/**
 	 * Fly by hand. Both are along the ship's own axes, from -1 to 1, X forward, Y right, Z up.
 	 * Rotation.X raises the right side, Rotation.Y lowers the nose, Rotation.Z turns the nose right.
-	 * Stays in force, so send zeros when the stick is released.
+	 * Stays in force, so send zeros when the stick is released, also before you give another order:
+	 * GoTo or SetTargetVelocity replace the translation and leave the turn rate as it is.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Orders")
 	void SetPilotInput(FVector Translation, FVector Rotation);
@@ -238,7 +242,7 @@ public:
 	/** If the ship were told now to stop at a point ahead, with the attitude orders and bTurnToBurn as
 	 *  they are: how far away that point has to be, in cm, for the ship not to fly past it. Measured
 	 *  along its direction of travel, relative to the reference frame. Order GoTo, with MaxSpeed at
-	 *  the present speed, when the point is about this far away. -1 if the ship cannot stop. */
+	 *  the present speed, when the point is still 1.1 times this far away. -1 if the ship cannot stop. */
 	UFUNCTION(BlueprintCallable, Category = "Jetselect|Telemetry")
 	double GetStoppingDistance() const;
 

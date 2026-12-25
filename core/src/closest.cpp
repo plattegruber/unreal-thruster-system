@@ -88,8 +88,10 @@ struct Walk {
     std::size_t count = 0;
     std::array<Vec6, max_ways> column{};               // the rows to follow; others zero
     ColumnValues size{};                                          // of the column
+    ColumnValues whole{};                                         // of all its rows, held or not
     std::array<std::array<double, 3>, max_ways> held{};  // as orthonormal rows
     std::size_t held_count = 0;
+    std::array<bool, max_ways> no_grip{};  // on the held rows, but for rounding error
     Vec6 target{};
     std::array<double, 3> held_value{};
     ColumnValues low{}, high{}, x{};
@@ -146,11 +148,10 @@ struct Walk {
     // of axes are turned into ones that do not, each of unit length over all thrusters.
     void hold(const ClosestProblem& p, const ColumnValues& range, std::size_t first) {
         std::array<ColumnValues, 3> row{};
-        ColumnValues all_rows{};
         for (std::size_t i = 0; i < count; ++i) {
             if (!moves[i]) continue;
-            all_rows[i] = std::sqrt(dot6(p.column[i], p.column[i])) * range[i];
             for (std::size_t k = 0; k < 3; ++k) row[k][i] = p.column[i][first + k] * range[i];
+            no_grip[i] = half_length(p.column[i], first) * range[i] < 1e-6 * whole[i];
         }
         std::array<bool, 3> done{};
         while (held_count < 3) {
@@ -160,9 +161,9 @@ struct Walk {
             double best_grip = just_noise;
             for (std::size_t k = 0; k < 3; ++k) {
                 for (std::size_t i = 0; i < count && !done[k]; ++i) {
-                    if (std::abs(row[k][i]) > best_grip * all_rows[i]) {
+                    if (std::abs(row[k][i]) > best_grip * whole[i]) {
                         best = k;
-                        best_grip = std::abs(row[k][i]) / all_rows[i];
+                        best_grip = std::abs(row[k][i]) / whole[i];
                     }
                 }
             }
@@ -270,9 +271,9 @@ struct Walk {
         return true;
     }
 
-    // Whether the thrusters in use can put the held rows right with a steady hand without this
-    // one. For that they must differ enough in what they do to those rows.
-    bool holds_without(std::size_t place) const {
+    // Whether the thrusters in use can put the held rows right without this one. For that they must
+    // differ by at least this much in what they do to those rows.
+    bool holds_without(std::size_t place, double least) const {
         std::array<std::array<double, 3>, most_in_use> way{};
         const auto dot = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
             return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -280,7 +281,7 @@ struct Walk {
         for (std::size_t k = 0; k < used_count; ++k) {
             const auto& own = held[used[k]];
             const double length = std::sqrt(dot(own, own));
-            if (k == place || !(length > 0)) continue;
+            if (k == place || no_grip[used[k]] || !(length > 0)) continue;
             for (std::size_t r = 0; r < 3; ++r) way[k][r] = own[r] / length;
         }
         for (std::size_t found = 0; found < held_count; ++found) {
@@ -290,7 +291,7 @@ struct Walk {
             }
             const auto next = way[best];
             const double squared = dot(next, next);
-            if (!(squared > shaky * shaky)) return false;
+            if (!(squared > least * least)) return false;
             for (auto& other : way) {
                 const double along = dot(other, next) / squared;
                 for (std::size_t r = 0; r < 3; ++r) other[r] -= along * next[r];
@@ -334,9 +335,9 @@ bool walk(const ClosestProblem& p, double least_gain, ClosestResult& result) {
             w.column[i][r] = p.column[i][r] * range[i];
             w.target[r] -= p.column[i][r] * base[i];
         }
-        const double all_rows = std::sqrt(dot6(p.column[i], p.column[i])) * range[i];
+        w.whole[i] = std::sqrt(dot6(p.column[i], p.column[i])) * range[i];
         w.size[i] = std::sqrt(dot6(w.column[i], w.column[i]));
-        if (w.size[i] <= just_noise * all_rows) w.column[i] = {};
+        if (w.size[i] <= just_noise * w.whole[i]) w.column[i] = {};
         w.x[i] = (result.x[i] - base[i]) / range[i];
     }
     w.set_bounds(p, 0);
@@ -386,9 +387,11 @@ bool walk(const ClosestProblem& p, double least_gain, ClosestResult& result) {
             const std::size_t i = w.used[k];
             const double end = step[k] > 0 ? w.high[i] : w.low[i];
             if (!(std::abs(end - w.x[i]) < share * std::abs(step[k]))) continue;
-            // One that hardly moves, next to the others or to its own range, may be the only one to
-            // keep a held row right. Let it go a hair too far then; the end sees to that.
-            if (std::abs(step[k]) < 1e-6 * larger(largest, 1) && !w.holds_without(k)) continue;
+            // It may be the only one to keep a held row right. Let it go a hair too far then; the
+            // end sees to that. One that hardly moves, next to the others or to its own range, may
+            // already do so to spare the rest a shaky hand.
+            const bool hardly = std::abs(step[k]) < 1e-6 * larger(largest, 1);
+            if (!w.holds_without(k, hardly ? shaky : just_noise)) continue;
             share = std::abs(end - w.x[i]) / std::abs(step[k]);
             blocked = k;
         }
@@ -440,7 +443,7 @@ bool walk(const ClosestProblem& p, double least_gain, ClosestResult& result) {
         result.x[i] = clamp_to(base[i] + w.x[i] * range[i], p.lower[i], p.upper[i]);
         if (at_high) result.x[i] = p.upper[i];
         const auto pull = w.pull_on(i);
-        const double clear = larger(1e-7 * w.size[i] * distance, 100 * pull.noise);
+        const double clear = larger(1e-6 * w.size[i] * distance, 100 * pull.noise);
         result.settled[i] = w.moves[i] && result.converged && (at_low || at_high) &&
                             std::abs(pull.size) > clear;
     }

@@ -850,7 +850,7 @@ void steer(const Ship& ship, const Vec6& request, double dt, Steering& s) {
         reach[i] = smaller(ship.thrusters[i].gimbal.max_rate * dt, pi);
         if (length(ideal[i]) <= as_good_as_off * t.most) ideal[i] = {};
         const double use = length(ideal[i]);
-        held[i] = !(use > worth_turning * t.most) && !(t.least > 0);
+        held[i] = !(use > 0) || (!(use > worth_turning * t.most) && !(t.least > 0));
         goal[i] = held[i] ? now[i] : in_plane(t, ideal[i]);
         any_worth_it = any_worth_it || !held[i];
         any_held = any_held || (held[i] && use > 0);

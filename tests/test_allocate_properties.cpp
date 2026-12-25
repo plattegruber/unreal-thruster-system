@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "../examples/example_ship.h"
+#include "control_ships.h"
 #include "random_ships.h"
 
 using namespace test;
@@ -659,4 +660,49 @@ TEST_CASE("property: overloading a symmetric disc does not make the solver give 
         }
     }
     CHECK(gave_up == 0);
+}
+
+TEST_CASE("property: a symmetric ship built at any angle gives all it has when asked for more") {
+    // Its thrusters are then almost, but not quite, balanced in pairs.
+    for (const Ship& ship :
+         {make_tug(), stone_hull(), stone_hull(100e3, 10e3, 6 * 3600.0, 0.02)}) {
+        const double full = authority(ship, {.force = {0, 0, 1}, .torque = {}}).scale;
+        double worst = infinity;
+        for (std::uint64_t seed = 0; seed < 2000; ++seed) {
+            Random random(46'000'000 + seed);
+            const Ship built = through_single_precision(ship, random.orientation());
+            const Wrench too_much{.force = {0, 0, random.between(1.01, 3) * full}, .torque = {}};
+            worst = std::min(worst, allocate(built, too_much, {}, 0.02).achieved.force.z / full);
+        }
+        CHECK(worst > 0.999);
+    }
+}
+
+TEST_CASE("property: slow throttles get all the way to a request that stays the same") {
+    for (const Priority priority :
+         {Priority::TorqueFirst, Priority::Balanced, Priority::ForceFirst}) {
+        int stuck = 0;
+        for (std::uint64_t seed = 0; seed < 60; ++seed) {
+            Random random(47'000'000 + seed);
+            Ship ship = make_tug();
+            ship.settings.priority = priority;
+            slow_throttles(ship, 1);
+            Memory memory;
+            Wrench wanted;
+            Allocation a;
+            // One request after another, so that each starts from the thrusts of the last.
+            for (int order = 0; order < 4; ++order) {
+                Wrench way{.force = random.vector(0, 1), .torque = random.vector(0, 1) * 3};
+                way.force.z = std::abs(way.force.z) * 300;
+                const double part = 0.8 * authority(ship, way).scale;
+                wanted = {.force = way.force * part, .torque = way.torque * part};
+                for (int tick = 0; tick < 240; ++tick) {
+                    a = allocate(ship, wanted, memory, 1.0 / 60);
+                    memory = a.memory;
+                }
+                stuck += relative_distance(ship, a.achieved, wanted) > 1e-6;
+            }
+        }
+        CHECK(stuck == 0);
+    }
 }

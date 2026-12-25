@@ -248,3 +248,18 @@ TEST_CASE("on/off flight: random ships travel", "[random]") {
     CHECK(late_error(run, &sim::Sample::position_error) < 2 * nearby);
     CHECK(late_error(run, &sim::Sample::velocity_error) < 3 * slow);
 }
+
+TEST_CASE("on/off flight: a nose that is a little off does not hold up the engine") {
+    // Small on/off jets have to make up for an engine that points aside, so the ship has to point
+    // it better than the attitude tolerance asks for.
+    const Ship ship = on_off(make_tug(), 1);
+    const double off = GENERATE(0.2_deg, 0.45_deg);
+    const Vec3 nose{0, 0, 1};
+    const Command order{.attitude = Attitude::point({.body_axis = nose, .toward = nose}),
+                        .translation = Translation::velocity(
+                            {.velocity = nose * 175, .velocity_tolerance = 0.1})};
+    const BodyState start{.orientation = Quat::from_axis_angle({1, 0, 0}, off)};
+    const sim::Run run = sim::run(ship, start, always(order), 1.0 / 60, 30);
+    const double at_best = 175 * ship.body.mass / ship.thrusters[0].max_thrust;
+    CHECK(run.translation.reported_arrival_at < 1.4 * at_best);
+}

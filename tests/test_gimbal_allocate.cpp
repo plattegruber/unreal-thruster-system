@@ -4,6 +4,7 @@
 #include <cmath>
 #include <vector>
 
+#include "../examples/example_ship.h"
 #include "bench.h"
 #include "control_ships.h"
 #include "layout.h"
@@ -586,6 +587,23 @@ TEST_CASE("gimbal: garbage in memory is survivable") {
             bench.last_ship = bench.ship;
             bench.started = true;
             CHECK(bench.ask_for(wanted, 100).status == Status::Ok);
+        }
+    }
+}
+
+TEST_CASE("gimbal: the nozzle turns no faster than it can while a slow engine shuts down") {
+    // Bench checks that at every tick.
+    for (const bool hinge : {false, true}) {
+        Ship ship = make_tug();
+        ship.thrusters[0].max_throttle_rate = 0.5;
+        ship.thrusters[0].gimbal = hinge ? Gimbal::hinge({1, 0, 0}, -5_deg, 25_deg, 10_deg)
+                                         : Gimbal::cone(8_deg, 10_deg);
+        for (int ticks = 1; ticks < 120; ticks += 3) {
+            for (const double torque : {2e5, -1e5}) {
+                Bench bench{.ship = ship};
+                bench.ask_for({.force = {0, 0, 4e5}, .torque = {torque, 0, 0}}, ticks, 1.0 / 60);
+                bench.ask_for({}, ticks + 5, 1.0 / 60);
+            }
         }
     }
 }

@@ -59,6 +59,8 @@ Attitude make_attitude(const FlightOrder& order, const BodyState& self,
                  .max_rate = order.max_turn_rate,
                  .tolerance = order.angle_tolerance});
         case AttitudeOrder::BodyRate:
+            // The stick has been let go.
+            if (order.body_rate == Vec3{}) return Attitude::hold();
             return Attitude::rate({rotate(self.orientation, order.body_rate)});
         case AttitudeOrder::BodyTorque: return Attitude::torque({order.body_torque});
     }
@@ -113,7 +115,9 @@ Translation make_translation(const FlightOrder& order, const BodyState& self,
     return Translation::free();
 }
 
-bool can_be_automatic(AttitudeMode mode) {
+// A velocity along the ship's own axes would turn with it, so do not turn the ship for that.
+bool can_be_automatic(AttitudeMode mode, TranslationOrder translation) {
+    if (translation == TranslationOrder::BodyVelocity) return false;
     return mode == AttitudeMode::Free || mode == AttitudeMode::Hold ||
            mode == AttitudeMode::Orientation || mode == AttitudeMode::Point;
 }
@@ -129,7 +133,9 @@ Vec3 rotation_vector(const Quat& q) {
 Frame frame_of(const Target& reference) {
     const Vec3 center = reference.center_of_mass;
     const TargetPoint origin = guidance::point_on(reference.body, reference.point, center);
-    const Vec3 velocity = guidance::point_on(reference.body, center, center).velocity;
+    const Vec3 velocity =
+        reference.simulated ? guidance::point_on(reference.body, center, center).velocity
+                            : origin.velocity;
     return {.position = origin.position,
             .velocity = velocity,
             .place_velocity = origin.velocity - velocity,
@@ -201,7 +207,7 @@ Command make_command(const FlightOrder& order, const BodyState& self, const Targ
     command.attitude = make_attitude(order, own, seen.attitude, frame);
     command.translation =
         make_translation(order, own, seen.translation, frame, velocity_if_lost);
-    if (order.turn_to_burn && can_be_automatic(command.attitude.mode)) {
+    if (order.turn_to_burn && can_be_automatic(command.attitude.mode, order.translation)) {
         command.attitude = Attitude::automatic({command.attitude});
     }
     return command;

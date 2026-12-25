@@ -1,4 +1,5 @@
 // Attitude::automatic(): the ship turns its main engine to wherever it is needed.
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 
@@ -498,4 +499,18 @@ TEST_CASE("automatic: random ships that depend on their main engine", "[random]"
     CHECK(run.translation.settled_at < 1.5 * plan);
     CHECK(lost(run) == 0);
     CHECK(run.last.report.translation.arrived);
+}
+
+TEST_CASE("automatic: the time to go counts the roll that comes after the burn") {
+    const Quat rolled = Quat::from_axis_angle({0, 0, 1}, pi);
+    const Command order = go({300, -200, 500}, Attitude::orientation({.orientation = rolled}));
+    const Run run = sim::run(make_tug(), {}, always(order), tick, 60);
+    REQUIRE(run.last.report.attitude.arrived);
+    // Just before the burn ends, with all of the roll to come.
+    const double when = run.translation.reported_arrival_at - 1;
+    const auto sample = std::find_if(run.samples.begin(), run.samples.end(),
+                                     [&](const Sample& each) { return each.time > when; });
+    REQUIRE(sample != run.samples.end());
+    const double left = run.attitude.reported_arrival_at - sample->time;
+    CHECK(sample->report.attitude.time_to_go == Catch::Approx(left).epsilon(0.1));
 }

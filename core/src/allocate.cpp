@@ -44,6 +44,9 @@ struct Job {
     Vec6 wanted{};                             // scaled, as asked for
     Vec6 reachable{};                          // the same without the dropped directions
     double lost = 0;                           // length of what was dropped
+    // Thrusters whose bounds for this tick are narrower than their caps, as thrust takes time.
+    std::array<bool, max_thrusters> slow{};
+    bool any_slow = false;
     int iterations = 0;
     bool stopped_early = false;
 };
@@ -336,6 +339,41 @@ Vec6 closest_in_proportion(Job& job, const Bounds& bounds, Solution& solution) {
     return start;
 }
 
+// Towards `goal`, which the ship can reach once the thrusters have had time: as close as they get
+// within `bounds` this tick to the line that leads there from zero, and then on along that line.
+// Each tick gets nearer than the last, so it does arrive. From where the thrusters are straight to
+// the goal would not do. With some of them busy undoing what others cannot stop yet, all may be
+// at their bounds and stay there.
+Vec6 step_towards(Job& job, const Bounds& bounds, const Vec6& goal, Solution& solution) {
+    const std::size_t count = job.layout.count;
+    ClosestProblem p = make_closest(job, bounds);
+    p.target = {};
+    p.count = count + 1;  // the last one is how far along the line, the other way round
+    for (std::size_t r = 0; r < 6; ++r) p.column[count][r] = -goal[r];
+    p.lower[count] = 0;
+    p.upper[count] = 1;
+    ClosestResult result;
+    result.x = p.lower;
+    run(job, p, result);
+    take(result, count, solution);
+
+    Vec6 now = wrench_of(job, solution.x), from = now;
+    Caps room{}, use{};
+    for (std::size_t i = 0; i < count; ++i) {
+        room[i] = (bounds.upper[i] - bounds.lower[i]) * job.weight[i];
+        for (std::size_t r = 0; r < 6; ++r) from[r] -= job.column[i][r] * bounds.lower[i];
+    }
+    const double furthest = attainable_scale(job.layout, room, from, goal, &use);
+    if (!(furthest > 0)) return now;
+    const double further = smaller(1 - result.x[count], furthest);
+    for (std::size_t i = 0; i < count; ++i) {
+        const double end = bounds.lower[i] + use[i] * (bounds.upper[i] - bounds.lower[i]);
+        solution.x[i] += further / furthest * (end - solution.x[i]);
+    }
+    for (std::size_t r = 0; r < 6; ++r) now[r] += further * goal[r];
+    return now;
+}
+
 // The fewest newtons for exactly `target`, as a linear program. The unknowns run from 0 at a
 // thruster's lower bound to 1 at its upper. Returns false if the target is out of reach.
 bool solve_by_simplex(Job& job, const Bounds& bounds, const Vec6& target, LinearProgram& lp,
@@ -414,9 +452,17 @@ void solve_within(Job& job, Bounds bounds, bool guess_set, Solution& solution) {
             case Priority::ForceFirst:
                 target = closest_in_order(job, bounds, force_rows, solution);
                 break;
-            case Priority::Balanced:
-                target = closest_in_proportion(job, bounds, solution);
+            case Priority::Balanced: {
+                Bounds in_time = bounds;
+                for (std::size_t i = 0; i < job.layout.count; ++i) {
+                    if (!job.slow[i] || !(bounds.upper[i] > 0)) continue;
+                    in_time.lower[i] = 0;
+                    in_time.upper[i] = job.weight[i];
+                }
+                target = closest_in_proportion(job, in_time, solution);
+                if (job.any_slow) target = step_towards(job, bounds, target, solution);
                 break;
+            }
         }
         // Now the target is attainable, so this only tidies up which thrusters do it.
         Solution refined;
@@ -790,7 +836,8 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
     // What each thruster can do this tick, N.
     Steering steering;
     Pulses pulses;
-    bool any_minimum = false, any_on_off = false, any_moves = false;
+    bool any_minimum = false, any_on_off = false, any_moves = false, any_slow = false;
+    std::array<bool, max_thrusters> slow{};
     for (std::size_t i = 0; i < count; ++i) {
         const Thruster& t = ship.thrusters[i];
         if (remembered) steering.gimbal[i] = usable_gimbal(t, memory.gimbal[i]);
@@ -811,17 +858,22 @@ Allocation allocate(const Ship& ship, const Wrench& desired, const Memory& memor
             const double change = t.max_throttle_rate * dt * t.max_thrust;
             steering.was_on[i] = last > 0;
             double lowest = larger(0, last - change);
-            // Lighting up goes straight to min_thrust, and shutting down starts from there.
-            if (lowest <= t.min_thrust) lowest = 0;
+            // Lighting up goes straight to min_thrust, and shutting down starts from there. What
+            // rounding error leaves after counting down from full thrust is off as well.
+            if (lowest <= larger(t.min_thrust, 1e-12 * t.max_thrust)) lowest = 0;
             steering.lowest[i] = lowest;
             steering.highest[i] = larger(smaller(t.max_thrust, last + change), t.min_thrust);
             steering.minimum[i] = t.min_thrust;
+            slow[i] = lowest > 0 || steering.highest[i] < t.max_thrust;
+            any_slow = any_slow || slow[i];
             any_minimum = any_minimum || t.min_thrust > 0;
         }
     }
 
     Job job;
     job.settings = ship.settings;
+    job.slow = slow;
+    job.any_slow = any_slow;
     if (any_moves) {
         // Scales do not depend on where thrusters point.
         job.layout = make_layout(ship);

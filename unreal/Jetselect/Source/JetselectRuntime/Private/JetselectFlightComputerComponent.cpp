@@ -165,6 +165,25 @@ namespace
 		return nullptr;
 	}
 
+	/** The component that an actor moves with: its root, or if that is a plain scene component, the first one that simulates. */
+	USceneComponent* FindMainPart(const AActor* Actor)
+	{
+		USceneComponent* Root = Actor ? Actor->GetRootComponent() : nullptr;
+		if (Actor == nullptr || FindBodyOf(Root))
+		{
+			return Root;
+		}
+		TInlineComponentArray<UPrimitiveComponent*> Primitives(Actor);
+		for (UPrimitiveComponent* Primitive : Primitives)
+		{
+			if (GetMovingBody(*Primitive, NAME_None))
+			{
+				return Primitive;
+			}
+		}
+		return Root;
+	}
+
 	bool IsPartOf(const USceneComponent* Component, const void* Proxy)
 	{
 		const FBodyInstance* Body = FindBodyOf(Component);
@@ -442,6 +461,7 @@ std::optional<Target> FJetselectFlight::Look(const USceneComponent* Component, c
 	Seen.point = Tracked.Point;
 	Seen.rotation = Tracked.Rotation;
 	Seen.body = Tracked.Sampled;
+	Seen.simulated = Tracked.Proxy != nullptr;
 	if (const FBodyInstance* Body = Tracked.Proxy ? FindBodyOf(Component) : nullptr)
 	{
 		const BodyReading Reading = ReadBody(*Body);
@@ -517,25 +537,7 @@ FBodyInstance* UJetselectFlightComputerComponent::FindBody() const
 	{
 		return GetMovingBody(*ChosenBody, ChosenBone);
 	}
-	const AActor* Owner = GetOwner();
-	if (Owner == nullptr)
-	{
-		return nullptr;
-	}
-	if (FBodyInstance* Body = FindBodyOf(Owner->GetRootComponent()))
-	{
-		return Body;
-	}
-	// A plain scene component as the root, with a simulating mesh under it.
-	TInlineComponentArray<UPrimitiveComponent*> Primitives(Owner);
-	for (const UPrimitiveComponent* Primitive : Primitives)
-	{
-		if (FBodyInstance* Body = GetMovingBody(*Primitive, NAME_None))
-		{
-			return Body;
-		}
-	}
-	return nullptr;
+	return FindBodyOf(FindMainPart(GetOwner()));
 }
 
 void UJetselectFlightComputerComponent::SetPhysicsBody(UPrimitiveComponent* Component, FName Bone)
@@ -1010,9 +1012,9 @@ void UJetselectFlightComputerComponent::Coast()
 
 void UJetselectFlightComputerComponent::HoldStation(AActor* Target, FVector Offset, FRotator RelativeRotation, double MaxSpeed)
 {
-	USceneComponent* Root = Target ? Target->GetRootComponent() : nullptr;
-	MatchOrientationOf(Root, RelativeRotation);
-	GoToComponent(Root, nullptr, MaxSpeed, Offset);
+	USceneComponent* Part = FindMainPart(Target);
+	MatchOrientationOf(Part, RelativeRotation);
+	GoToComponent(Part, nullptr, MaxSpeed, Offset);
 }
 
 void UJetselectFlightComputerComponent::SetPilotInput(FVector Translation, FVector Rotation)
@@ -1108,7 +1110,7 @@ void UJetselectFlightComputerComponent::BeforePhysics(FPhysScene_Chaos* Scene, f
 	F.Ship.settings = MakeSettings(*this);
 
 	const double FrameEnd = FrameStartTime(*Scene->GetSolver()) + DeltaTime;
-	const USceneComponent* FrameRoot = ReferenceFrame ? ReferenceFrame->GetRootComponent() : nullptr;
+	const USceneComponent* FramePart = FindMainPart(ReferenceFrame);
 
 	F.bActive = true;
 	Input.bActive = true;
@@ -1117,7 +1119,7 @@ void UJetselectFlightComputerComponent::BeforePhysics(FPhysScene_Chaos* Scene, f
 	Input.LayoutSerial = F.LayoutSerial;
 	Input.CommandSerial = F.CommandSerial;
 	Input.Ship = F.Ship;
-	Input.Frame = F.Track(FrameRoot, F.FrameSampler, FrameEnd, DeltaTime);
+	Input.Frame = F.Track(FramePart, F.FrameSampler, FrameEnd, DeltaTime);
 
 	Input.Order = MakeOrder(*Body, Input.Frame.bValid);
 	Input.AttitudeTarget = F.Track(follows_target(Input.Order.attitude) ? Command.AttitudeTarget.Get() : nullptr, F.AttitudeSampler, FrameEnd, DeltaTime);
@@ -1282,8 +1284,8 @@ double UJetselectFlightComputerComponent::GetStoppingDistance() const
 	}
 	const FJetselectFlight& F = *Flight;
 	const double DeltaTime = FMath::Max(GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.0, 0.001);
-	const USceneComponent* FrameRoot = ReferenceFrame ? ReferenceFrame->GetRootComponent() : nullptr;
-	const std::optional<Target> Around = F.Look(FrameRoot, F.FrameSampler, DeltaTime);
+	const USceneComponent* FramePart = FindMainPart(ReferenceFrame);
+	const std::optional<Target> Around = F.Look(FramePart, F.FrameSampler, DeltaTime);
 	const FlightOrder Order = MakeOrder(*Body, Around.has_value());
 	Targets Seen;
 	if (follows_target(Order.attitude))

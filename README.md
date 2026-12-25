@@ -75,7 +75,7 @@ show where braking has to begin:
 
 ```cpp
 const js::StoppingEstimate stop = js::estimate_stop(ship, state, heading);
-if (js::length(stop_here - state.position) < 1.05 * stop.distance) { /* order it now */ }
+if (js::length(stop_here - state.position) < 1.1 * stop.distance) { /* order it now */ }
 ```
 
 [examples/08_stop_in_time.cpp](examples/08_stop_in_time.cpp) flies exactly that.
@@ -89,9 +89,9 @@ What to expect:
 
   | Order | `automatic` | Nose held |
   |---|---|---|
-  | A new heading, 60 degrees off, at the same speed | 25 s | 1168 s |
-  | Slow down to 25 m/s | 28 s | 1004 s |
-  | Stop from there | 28 s | 341 s |
+  | A new heading, 60 degrees off, at the same speed | 25 s | 1169 s |
+  | Slow down to 25 m/s | 29 s | 1010 s |
+  | Stop from there | 27 s | 341 s |
 
 - **You say where to stop, and the ship works out when to start.** Give `go_to` while the ship is still
   cruising. It coasts on with its nose where you want it, turns round in time and stops at the point.
@@ -99,19 +99,20 @@ What to expect:
 - **Set `max_speed` to your cruising speed** when you order a stop at a point. Without it the ship speeds
   up first, to get there sooner.
 - **Order the stop in good time.** If it is too late, the ship flies past the point and comes back, and
-  the report says `Ok` all along. `estimate_stop` tells you beforehand: at 100 m/s the tug needs
-  1.3 km if it may turn round, and 77 km with its nose held. Told to stop within 20 km all the same, it
-  went 48 km past. Most ships could do with a little less than the estimate, but
-  [some need more](docs/limitations.md#what-to-expect-in-flight), so add to it if a collision would
-  matter. Do not use the ship's present position as the point: to stop as soon as possible,
-  ask for zero velocity.
+  the report says `Ok` all along. `estimate_stop` tells you beforehand: at 100 m/s the tug needs 1.3 km if
+  it may turn round, and 77 km with its nose held. Told to stop within 20 km all the same, it went 48 km
+  past. Order the stop from 1.1 times the estimate or more: nearer than that a ship may go a few metres
+  past or take twice as long to settle, and [some ships need more
+  still](docs/limitations.md#what-to-expect-in-flight). Do not use the ship's present position as the
+  point: to stop as soon as possible, ask for zero velocity.
 - **Big ships are slow, and that is the idea.** A stone hull of 30 km with modest engines takes 2 hours to
   stop from 5 m/s. It takes 3 to turn round, so turning does not always pay. Engines that point
   forward help.
 - **`Ok` in the report means that the thrusters deliver what was asked of them**, not that the order
   will be done soon. Look at `arrived`, and at `time_to_go` for an estimate.
 - **Give a `control_point` when cargo may change.** Without one, `go_to` keeps the centre of mass in
-  place, and that moves as you load.
+  place, and that moves as you load. A ship that turns to brake then has `arrived` only once it has
+  turned back, as that is what brings the point to its place.
 
 ## Install it
 
