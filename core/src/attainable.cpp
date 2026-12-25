@@ -307,7 +307,10 @@ Vec3 strongest_push(const Layout& layout, Vec3 way, Vec3 torque) {
             else lp.column[i][r] = part;
         }
         lp.upper[i] = layout.cap[i] > 0 && !layout.stuck[i] ? first_share(layout, i) : 0;
-        lp.cost[i] = -dot(full_push(layout, i), way);
+        // Thrusters that push all but square to the way are not worth running. Rounding may make
+        // them seem to help a trace, and at full thrust they would turn the push aside by a lot.
+        const Vec3 push = full_push(layout, i);
+        lp.cost[i] = 0.01 * length(push) - dot(push, way);
     }
     LinearResult found;
     solve_shared(layout, lp, found);

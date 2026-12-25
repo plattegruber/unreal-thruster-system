@@ -268,6 +268,12 @@ TEST_CASE("The stopping distance holds, also in a moving reference frame") {
     const double turning = stopping_estimate(g.ship, read_body(g.body), order, {}, frame).distance;
     CAPTURE(held, turning);
     CHECK(turning < 0.5 * held);
+    // Whatever it is doing now, such as flying by hand with flight assist.
+    for (const TranslationOrder now :
+         {TranslationOrder::Free, TranslationOrder::BodyVelocity, TranslationOrder::BodyForce}) {
+        order.translation = now;
+        CHECK(stopping_estimate(g.ship, read_body(g.body), order, {}, frame).distance == turning);
+    }
 
     order.translation = TranslationOrder::GoToPlace;
     const BodyReading start = read_body(g.body);

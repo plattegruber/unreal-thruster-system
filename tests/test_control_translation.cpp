@@ -70,6 +70,61 @@ TEST_CASE("travel: priority decides how much is kept back for turning, not wheth
     CHECK(lost(run) == 0);
 }
 
+TEST_CASE("travel: a hair along the nose does not keep the side jets from pushing") {
+    // Nothing on this freighter pushes it backwards. Now and then during the turn to its heading
+    // the way asked for is a hair out of reach, and it used to wait for minutes then.
+    const Ship hull = stone_hull(300, 40, 120, 0.5);
+    Ship ship{.body = hull.body, .settings = {.priority = Priority::ForceFirst}};
+    for (std::size_t i = 0; i < hull.thrusters.size(); ++i) {
+        const Thruster& jet = hull.thrusters[i];
+        if (i == 0 || jet.direction.z == 0) ship.thrusters.push_back(jet);
+    }
+    Random random(GENERATE(48u, 99u, 231u));
+    const double speed = random.between(1, 30);
+    const Vec3 start = random.direction() * speed;
+    const double more = random.between(0.5, 20);
+    const Vec3 change = random.direction() * more;
+    const Attitude heading = Attitude::orientation({.orientation = random.orientation()});
+    const BodyState before{.orientation = random.orientation(), .velocity = start};
+    const Command command{
+        .attitude = Attitude::automatic({.preferred = heading}),
+        .translation =
+            Translation::velocity({.velocity = start + change, .velocity_tolerance = 0.02})};
+    // Turn to the burn and back, with a turn to spare.
+    const double plan = 3 * estimate_turn_time(ship, {1, 0, 0}, pi) + length(change) / 0.5;
+    const Run run = sim::run(ship, before, always(command), 0.1, 2 * plan);
+    CHECK(run.attitude.settled_at < 0.8 * plan);
+    CHECK(run.translation.settled_at < 0.8 * plan);
+}
+
+TEST_CASE("travel: jets with a minimum do not fight each other to keep up with a gentle target") {
+    // Station keeping beside something that turns or speeds up slowly calls for less than the jets
+    // can give. They have to fire now and then, not all the time against each other.
+    const bool freighter = GENERATE(false, true);
+    const double least = GENERATE(0.02, 0.1);   // of a jet's thrust
+    const double needed = GENERATE(0.01, 0.03);  // of what the side jets can do
+    CAPTURE(freighter, least, needed);
+    Ship ship = freighter ? stone_hull(300, 40, 120, 0.5) : make_tug();
+    for (std::size_t i = 1; i < ship.thrusters.size(); ++i) {
+        ship.thrusters[i].min_thrust = least * ship.thrusters[i].max_thrust;
+    }
+    const Vec3 speeding_up =
+        normalized(Vec3{1, 0.4, 0.1}) *
+        (needed * authority(ship, {.force = {ship.body.mass, 0, 0}}).scale);
+    const auto keep_up = [&](double time, const BodyState&, const StepResult&) {
+        const TargetPoint target{.position = speeding_up * (time * time / 2),
+                                 .velocity = speeding_up * time,
+                                 .acceleration = speeding_up};
+        return Command{.attitude = Attitude::hold(),
+                       .translation = Translation::go_to({.target = target})};
+    };
+    const double time = freighter ? 150 : 30;
+    const Run run = sim::run(ship, {}, keep_up, freighter ? 0.1 : tick, time);
+    CHECK(run.impulse < 6 * ship.body.mass * length(speeding_up) * time);
+    CHECK(run.last.report.translation.arrived);
+    CHECK(run.translation.peak_error < 0.1);
+}
+
 TEST_CASE("travel: does not count on an engine to brake more gently than it can") {
     // Only a fraction of the main engine's thrust is of use here: the jets have to balance it.
     Ship ship = make_tug();

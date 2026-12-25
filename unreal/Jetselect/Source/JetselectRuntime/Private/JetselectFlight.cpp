@@ -132,7 +132,10 @@ jetselect::StoppingEstimate stopping_estimate(const jetselect::Ship& ship, const
                                               const Frame& frame) {
     jetselect::Ship now = ship;
     now.body = self.mass;
-    const jetselect::Command command = make_command(order, self.state, targets, frame, {});
+    // The order to stop will replace the one for the travel. A ship flown by hand may turn for it.
+    FlightOrder stop = order;
+    stop.translation = TranslationOrder::GoToPlace;
+    const jetselect::Command command = make_command(stop, self.state, targets, frame, {});
     return jetselect::estimate_stop(now, relative_to(frame, self.state), command.attitude);
 }
 

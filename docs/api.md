@@ -121,9 +121,10 @@ present speed, to stop there without flying past.
   what the thrusters can do while the ship takes it up and keeps it.
 - `target_velocity` is that of the point. Speed and distance are as seen from there.
 - It has some in hand. For the ships in our tests the least that would do is 0.8 to 1 times the
-  estimate. Still, order the stop from 1.1 times the estimate or more, as nearer than that it can
-  end in small corrections that take long. [Known limitations](limitations.md#what-to-expect-in-flight) lists the ships for which it is
-  further out, to either side.
+  estimate, and down to 0.6 with `Attitude::automatic`, as the jets brake too while the ship turns.
+  Still, order the stop from 1.1 times the estimate or more, as nearer than that it can end in small
+  corrections that take long. [Known limitations](limitations.md#what-to-expect-in-flight) lists the
+  ships for which it is further out, to either side.
 - `distance` is that of the centre of mass. It is infinite, with `Status::Underactuated`, if the ship
   cannot stop, and NaN for invalid input.
 - `time` is for the braking and the turn before it. The last metres go gently, so `arrived` comes
@@ -211,12 +212,18 @@ There is little to tune, and the defaults are meant to be left alone at first.
   points itself to within 0.3 degrees, whatever the tolerance: small jets would have to make up for an
   engine that points further aside, and hold it up.
 - **An engine with `min_thrust`** cannot stop more finely than one tick at its lowest thrust. Give
-  `go_to` tolerances wider than that or it will keep correcting. The controller does not count on
-  such an engine to brake gently, so it brakes in short, strong burns. Once the ship is there,
-  jets with `min_thrust` are left alone as on/off ones are, see below. With automatic, a coarse main
-  engine may leave the last metres to the jets. In 60 random trips of 100 m to 3 km with the tug
-  of the examples, 2 went 5 to 7 m past the target with a minimum of 10 %, 1 by 11 m with 30 %
-  and 2 by up to 13 m with 50 %. Without a minimum none went further than 3 m.
+  `go_to` tolerances wider than that or it will keep correcting. The controller does not count on such an
+  engine to brake gently, so it brakes in short, strong burns. Once the ship is there, jets with
+  `min_thrust` are left alone as on/off ones are, see below. Holding a place that turns or speeds up
+  gently, they take mostly 1.2 to 2.6 times the thrust it needs, and up to 5 times if it needs only a few
+  hundredths of what they can do. The report then often says something other than `Ok` although the ship
+  keeps its place, so go by `arrived`. With automatic, a coarse main engine may leave the last metres to
+  the jets. In 60 random trips of 100 m to 3 km with the tug of the examples, 2 went 5 to 7 m past the
+  target with a minimum of 10 %, 1 by 11 m with 30 % and 2 by up to 13 m with 50 %. Without a minimum
+  none went further than 3 m.
+- **A ship that nothing can push backwards**, flown with a heading and `Priority::ForceFirst`, may need one
+  more turn for the last of its speed. Of 300 random orders to a 300 m freighter the slowest took 1.7
+  times as long as three half turns and the burn.
 - **Very lopsided ships**, with hundreds of times less thrust or torque one way than another, may
   fly past the target and need a second approach, most of all when they start out spinning.
 - **Turning round to brake** needs jets that match the engine. Of 200 random trips on ships whose
@@ -321,6 +328,8 @@ threads several megabytes on Windows and Linux.
 Microseconds for one call of `step`, on one core of a shared cloud machine (Xeon, 2.3 GHz), GCC
 13 at `-O3`. Each line is a minute of flying: a trip of a kilometre with a turn, 60 ticks a second.
 The machine is a noisy one: the same run can take half as long again a minute later.
+These are from before the last change to how a ship brakes while it turns. Side by side on the same
+day, that made `go_to` and a turn take about 40 % longer, and the trip with `Attitude::automatic` 15 %.
 
 | Thrusters | | Median | 99 % below | Worst |
 |---|---|---|---|---|

@@ -165,15 +165,10 @@ namespace
 		return nullptr;
 	}
 
-	/** The component that an actor moves with: its root, or if that is a plain scene component, the first one that simulates. */
-	USceneComponent* FindMainPart(const AActor* Actor)
+	/** The first component of an actor that simulates, or null. */
+	UPrimitiveComponent* FindSimulatingPart(const AActor& Actor)
 	{
-		USceneComponent* Root = Actor ? Actor->GetRootComponent() : nullptr;
-		if (Actor == nullptr || FindBodyOf(Root))
-		{
-			return Root;
-		}
-		TInlineComponentArray<UPrimitiveComponent*> Primitives(Actor);
+		TInlineComponentArray<UPrimitiveComponent*> Primitives(&Actor);
 		for (UPrimitiveComponent* Primitive : Primitives)
 		{
 			if (GetMovingBody(*Primitive, NAME_None))
@@ -181,7 +176,23 @@ namespace
 				return Primitive;
 			}
 		}
-		return Root;
+		return nullptr;
+	}
+
+	/**
+	 * What to follow of a station or another ship: its root, or if that is a plain scene component,
+	 * the first one that simulates. A mesh that game code moves is the station itself, whatever lies
+	 * about loose on it.
+	 */
+	USceneComponent* FindMainPart(const AActor* Actor)
+	{
+		USceneComponent* Root = Actor ? Actor->GetRootComponent() : nullptr;
+		if (Actor == nullptr || Cast<UPrimitiveComponent>(Root) || FindBodyOf(Root))
+		{
+			return Root;
+		}
+		USceneComponent* Part = FindSimulatingPart(*Actor);
+		return Part ? Part : Root;
 	}
 
 	bool IsPartOf(const USceneComponent* Component, const void* Proxy)
@@ -537,7 +548,17 @@ FBodyInstance* UJetselectFlightComputerComponent::FindBody() const
 	{
 		return GetMovingBody(*ChosenBody, ChosenBone);
 	}
-	return FindBodyOf(FindMainPart(GetOwner()));
+	const AActor* Owner = GetOwner();
+	if (Owner == nullptr)
+	{
+		return nullptr;
+	}
+	if (FBodyInstance* Body = FindBodyOf(Owner->GetRootComponent()))
+	{
+		return Body;
+	}
+	const UPrimitiveComponent* Part = FindSimulatingPart(*Owner);
+	return Part ? GetMovingBody(*Part, NAME_None) : nullptr;
 }
 
 void UJetselectFlightComputerComponent::SetPhysicsBody(UPrimitiveComponent* Component, FName Bone)

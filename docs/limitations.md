@@ -107,21 +107,29 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
 ## What to expect in flight
 
 - **If a `go_to` comes too late to stop in time, the report does not say so.** The ship flies past, comes
-  back, and reports `Ok` all along. The tug, at 100 m/s and told to stop 300 m ahead, went 834 m past.
+  back, and reports `Ok` all along. The tug, at 100 m/s and told to stop 300 m ahead, went 873 m past.
   With its nose held, and so only small jets to brake with, it went 48 km past a point 20 km ahead.
   Ask `estimate_stop` (`GetStoppingDistance` in the plugin) first.
-- **`estimate_stop` is an estimate. Order the stop from 1.1 times that distance or more.** Balanced
-  ships stop in time from the estimate itself, and fly past from 0.78 of it. We tried the tug and hulls of
-  5, 30 and 100 km. But close to the estimate a ship with `Attitude::automatic` cuts it fine. Between
-  1 and 1.1 times the estimate the tug went up to 0.9 m past, and about half its stops took 1.3 to 2.7
-  times as long as needed, because it had to put the rest right with its small jets. Outside those:
+- **`estimate_stop` is an estimate. Order the stop from 1.1 times that distance or more.** Balanced ships
+  that do not spin stop from the estimate itself, though a few go up to 2 % past. With the nose held they
+  fly past from 0.78 of it. With `Attitude::automatic` they can often do with less, down to 0.6, because
+  their jets brake as well while the ship turns. We tried the tug and hulls of 300 m to 100 km, in random
+  directions, from 1.1 to 1.5 times the estimate, some with thruster directions rounded to single
+  precision. With automatic, 8 of 1800 stops went more than 1 % of the distance past, all but one of them
+  by ships that were spinning when ordered to stop. The worst was 17 %. Closer than 1.1 times, many take
+  two to eight times as long as needed, because they have to put the rest right with small jets. This is
+  most common for a small, slow ship that points nearly the right way already. Outside those:
+  - **Ships that spin fast when ordered to stop with their nose held.** The torque to stop the spin can
+    take all the jets, and then nothing is left to brake with. Of 600 with random spins, 12 went more
+    than 1 % past, two of them by about 70 % of the distance: a 5 km hull by 74 m, and a 60 km hull by 48
+    km. Stop the spin first.
   - **An engine that does not push through the centre of mass**, so that the jets have to hold the ship
     straight. With 1 cm between them the tug does as well as when balanced. A 30 km hull with 300 m
-    between them, which takes 29 % of its jets' torque, went up to 3.9 km past, never more than 2.2 % of
-    the distance, from up to 1.1 times the estimate. From 1.12 times and more it stopped in time.
+    between them, which takes 29 % of its jets' torque, stopped in time from 3, 10 and 20 m/s, nose first.
+    We have not tried this for other starts since the last change to the estimate, so keep to 1.1 times.
   - **Lopsided ships.** Of 240 random ones, up to a thousand times weaker one way than another and half
-    of them spinning, 20 needed more room than estimated, 8 of these over 10 % more, and one of these four
-    times as much. 48 would have stopped from less than 0.8 of the estimate.
+    of them spinning, 9 needed more room than estimated, 5 of these over 10 % more, and at worst 1.5 times
+    as much. 131 would have stopped from 0.8 of the estimate.
   - **Swivelling pods beside a main engine, with `Attitude::automatic`:** the ship can need several times the
     distance. `go_to` may change its mind halfway and turn the engine round after all, too late. With
     its nose held such a ship stops as estimated.

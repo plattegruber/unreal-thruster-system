@@ -89,8 +89,8 @@ What to expect:
 
   | Order | `automatic` | Nose held |
   |---|---|---|
-  | A new heading, 60 degrees off, at the same speed | 25 s | 1169 s |
-  | Slow down to 25 m/s | 29 s | 1010 s |
+  | A new heading, 60 degrees off, at the same speed | 24 s | 1169 s |
+  | Slow down to 25 m/s | 28 s | 1010 s |
   | Stop from there | 27 s | 341 s |
 
 - **You say where to stop, and the ship works out when to start.** Give `go_to` while the ship is still
@@ -99,7 +99,7 @@ What to expect:
 - **Set `max_speed` to your cruising speed** when you order a stop at a point. Without it the ship speeds
   up first, to get there sooner.
 - **Order the stop in good time.** If it is too late, the ship flies past the point and comes back, and
-  the report says `Ok` all along. `estimate_stop` tells you beforehand: at 100 m/s the tug needs 1.3 km if
+  the report says `Ok` all along. `estimate_stop` tells you beforehand: at 100 m/s the tug needs 1.4 km if
   it may turn round, and 77 km with its nose held. Told to stop within 20 km all the same, it went 48 km
   past. Order the stop from 1.1 times the estimate or more: nearer than that a ship may go a few metres
   past or take twice as long to settle, and [some ships need more

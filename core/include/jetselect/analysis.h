@@ -83,8 +83,9 @@ struct StoppingEstimate {
 //
 // With Attitude::automatic() this counts turning the main engine round, otherwise only what the
 // thrusters can do in the attitude given. It has some in hand: most ships could do with 5 to 20 %
-// less. But do not cut it fine. Order the stop from 1.1 times the distance or more, and see
-// docs/limitations.md for ships that need more still.
+// less, and up to 40 % if their jets can brake while they turn. But do not cut it fine. Order the
+// stop from 1.1 times the distance or more, and see docs/limitations.md for ships that need more
+// still.
 //
 // Zero if the ship is at rest already. Infinity, and Status::Underactuated, if it cannot stop. NaN,
 // and Status::InvalidInput, if the input is invalid. Takes two or three times as long

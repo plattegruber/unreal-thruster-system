@@ -68,7 +68,10 @@ void check_in_flight(const Stop& s) {
     if (s.attitude.serve_translation) {  // more room must not lead to a worse choice
         CHECK_FALSE(flies_past(s, estimate, 1.3 * estimate.distance));
     }
-    CHECK(flies_past(s, estimate, 0.78 * estimate.distance));
+    // Nor may it ask for far too much. A ship that has to turn to its engine is told late here, so
+    // its jets brake during the turn as well, which the estimate does not count on.
+    const double too_little = s.attitude.serve_translation ? 0.55 : 0.78;
+    CHECK(flies_past(s, estimate, too_little * estimate.distance));
 }
 
 struct Flier {
@@ -112,6 +115,62 @@ TEST_CASE("stopping: the distance holds in flight") {
     SECTION("a point that moves") { s.target_velocity = Vec3{0.3, -0.4, 0.6} * f.cruise; }
     if (automatic) s.attitude = Attitude::automatic({.preferred = s.attitude});
     check_in_flight(s);
+}
+
+TEST_CASE("stopping: in time with the engine nearly lined up already") {
+    // Waiting for the last few degrees costs room, burning at an angle pushes the ship aside.
+    const double off = GENERATE(2.0, 5.0, 10.0, 15.0, 25.0);  // degrees
+    const double room = GENERATE(1.1, 1.3, 2.0);
+    CAPTURE(off, room);
+    const Stop s{.ship = make_tug(),
+                 .start = {.orientation = Quat::from_axis_angle({1, 0, 0}, pi - off * pi / 180),
+                           .velocity = ahead * 20},
+                 .attitude = Attitude::automatic({.preferred = Attitude::hold()})};
+    const StoppingEstimate estimate = estimate_stop(s.ship, s.start, s.attitude);
+    CHECK_FALSE(flies_past(s, estimate, room * estimate.distance));
+}
+
+TEST_CASE("stopping: rounded thruster directions do not turn the push aside") {
+    // The jets of a big hull that push it forwards are mounted square to it but for rounding.
+    const bool longest = GENERATE(true, false);
+    CAPTURE(longest);
+    const Ship exact =
+        longest ? stone_hull(100e3, 10e3, 6 * 3600.0, 0.003) : stone_hull(20e3, 4e3, 3600, 0.01);
+    Random random(1);
+    const Stop s{.ship = through_single_precision(exact, random.orientation()),
+                 .start = {.velocity = ahead * (longest ? 9.8 : 20)},
+                 .attitude = Attitude::automatic({.preferred = aim(ahead)})};
+    const StoppingEstimate estimate = estimate_stop(s.ship, s.start, s.attitude);
+    CHECK_FALSE(flies_past(s, estimate, (longest ? 1.4 : 1.2) * estimate.distance));
+}
+
+TEST_CASE("stopping: a slow ship that is turning needs its jets for that first") {
+    const Ship ship = stone_hull();
+    const double part = GENERATE(0.5, 1.0);
+    const double angle = GENERATE(0.0, 60.0, 120.0, 150.0, 180.0, 270.0);  // degrees
+    CAPTURE(part, angle);
+    const double rate = part * pi / estimate_turn_time(ship, {1, 0, 0}, pi);
+    const Stop s{.ship = ship,
+                 .start = {.orientation = Quat::from_axis_angle({1, 0, 0}, angle * pi / 180),
+                           .velocity = ahead * 3,
+                           .angular_velocity = {rate, 0, 0}},
+                 .attitude = Attitude::automatic({.preferred = Attitude::hold()})};
+    const StoppingEstimate estimate = estimate_stop(s.ship, s.start, s.attitude);
+    CHECK_FALSE(flies_past(s, estimate, 1.1 * estimate.distance));
+}
+
+TEST_CASE("stopping: turning to the preferred heading takes the engine past the way to brake") {
+    // The ship starts to turn to its heading, and has to pick the moment to turn for the burn
+    // while it swings across that direction.
+    const Vec3 heading =
+        GENERATE(Vec3{-0.985, -0.111, -0.129}, Vec3{-0.488, -0.861, -0.139}, Vec3{0, 1, 0});
+    CAPTURE(heading);
+    const Stop s{.ship = make_tug(),
+                 .start = {.orientation = {0.827072, -0.257802, 0.417815, -0.273715},
+                           .velocity = {-77.23, 5.03, -201.79}},
+                 .attitude = Attitude::automatic({.preferred = aim(heading)})};
+    const StoppingEstimate estimate = estimate_stop(s.ship, s.start, s.attitude);
+    CHECK_FALSE(flies_past(s, estimate, 2821));
 }
 
 TEST_CASE("stopping: the distance holds with other kinds of thruster") {
