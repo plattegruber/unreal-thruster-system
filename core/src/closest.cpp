@@ -16,6 +16,13 @@ constexpr std::size_t most_in_use = 7;
 constexpr double just_noise = 2e-7;
 // Thrusters that differ by less than this can still hold a row, but not with a steady hand.
 constexpr double shaky = 1e-4;
+// How much more of a thruster must gain, next to its size, for it to be moved. Directions in single
+// precision offer many gains of 1e-7. Now and then the walk leans on thrusters that can hardly keep
+// the held rows right to have one of those, and falls. Then it tries again without them.
+constexpr double any_gain = 1e-11;
+constexpr double real_gain = 1e-6;
+// How far the held rows may end up from where they were. Each is of unit length.
+constexpr double most_slip = 2e-7;
 
 using Small = std::array<double, most_in_use>;
 using SmallMatrix = std::array<Small, most_in_use + 6>;  // of columns
@@ -95,6 +102,7 @@ struct Walk {
     double rounding = 0;           // in each of those
     Small slip{};                  // of the held rows
     std::array<double, 3> price{};  // of the held rows
+    double least_gain = any_gain;
     int iterations = 0;
 
     void use(std::size_t i) {
@@ -299,7 +307,7 @@ struct Walk {
     };
     Pull pull_on(std::size_t i) const {
         Pull pull;
-        pull.noise = size[i] * (1e-11 * std::sqrt(dot6(left, left)) + rounding);
+        pull.noise = size[i] * (least_gain * std::sqrt(dot6(left, left)) + rounding);
         for (std::size_t r = 0; r < 6; ++r) pull.size += column[i][r] * left[r];
         for (std::size_t r = 0; r < held_count; ++r) {
             pull.size -= held[i][r] * price[r];
@@ -309,11 +317,11 @@ struct Walk {
     }
 };
 
-}  // namespace
-
-void find_closest(const ClosestProblem& p, ClosestResult& result) {
+// Returns false if it did not get to the end, or lost hold of the held rows on the way.
+bool walk(const ClosestProblem& p, double least_gain, ClosestResult& result) {
     Walk w;
     w.count = p.count;
+    w.least_gain = least_gain;
     result.converged = false;
     ColumnValues range{}, base{};
     for (std::size_t r = p.first; r < p.last; ++r) w.target[r] = p.target[r];
@@ -437,6 +445,25 @@ void find_closest(const ClosestProblem& p, ClosestResult& result) {
                             std::abs(pull.size) > clear;
     }
     result.iterations = w.iterations;
+
+    for (std::size_t i = 0; i < p.count; ++i) w.x[i] = clamp_to(w.x[i], w.low[i], w.high[i]);
+    w.measure();
+    bool held = true;
+    for (std::size_t r = 0; r < w.held_count; ++r) {
+        held = held && std::abs(w.slip[r]) <= most_slip;
+    }
+    return result.converged && held;
+}
+
+}  // namespace
+
+void find_closest(const ClosestProblem& p, ClosestResult& result) {
+    const ColumnValues start = result.x;
+    if (walk(p, any_gain, result) || !p.hold_others) return;
+    const int before = result.iterations;
+    result.x = start;
+    walk(p, real_gain, result);
+    result.iterations += before;
 }
 
 }  // namespace jetselect::detail
