@@ -771,8 +771,15 @@ Vec3 deliver_torque(Craft& craft, const Demand& demand, double share) {
     return no_longer_than(wish, craft.layout.force_scale * craft.layout.length_scale);
 }
 
-AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, const Memory& before,
-                           Memory& memory) {
+// The direction that the ship is to point in, if any. It may swing, as that of a turning station
+// does. How fast is worth knowing even while the ship turns some other way to burn.
+struct Bearing {
+    Vec3 toward{};
+    bool followed = true;  // by the present goal
+};
+
+AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, const Bearing& bearing, double share,
+                           const Memory& before, Memory& memory) {
     AttitudePlan plan;
     const bool had_arrived = before.attitude_arrived;
     memory.turn_axis = memory.aim = memory.aim_rate = {};
@@ -874,9 +881,12 @@ AttitudePlan plan_attitude(Craft& craft, const Attitude& goal, double share, con
     slowest.swing = larger(slowest.swing, grip.speed_up.swing);
     const Response response = turning_response(craft, slowest, brake);
     double max_rate = goal.max_rate;
-    if (goal.mode == AttitudeMode::Point) {
-        plan.target_rate = within_reach(craft, aim_rate(craft, goal.toward, std::sqrt(brake),
-                                                        response.settling, before, memory));
+    const bool any_bearing = !(bearing.toward == Vec3{});
+    const Vec3 swinging = any_bearing ? aim_rate(craft, bearing.toward, std::sqrt(brake),
+                                                 response.settling, before, memory)
+                                      : Vec3{};
+    if (any_bearing && bearing.followed) {
+        plan.target_rate = within_reach(craft, swinging);
         if (max_rate < infinity) {
             // Following the direction and catching up with it share the turn rate allowed.
             plan.target_rate = no_longer_than(plan.target_rate, max_rate);
@@ -1467,6 +1477,10 @@ double gentlest_burn(const Craft& craft, const Ship& ship, Vec3 nose) {
 
 bool names_a_heading(const Attitude& a) {
     return a.mode == AttitudeMode::Orientation || a.mode == AttitudeMode::Point;
+}
+
+Vec3 points_toward(const Attitude& a) {
+    return a.mode == AttitudeMode::Point ? a.toward : Vec3{};
 }
 
 // Whether the ship has to keep its strongest push turned to where the target accelerates, because
@@ -2318,7 +2332,7 @@ struct TurnAhead {
 TurnAhead plan_turn_ahead(Craft& craft, const Attitude& goal, double share) {
     const Memory none;
     Memory memory;
-    TurnAhead turn{.plan = plan_attitude(craft, goal, share, none, memory)};
+    TurnAhead turn{.plan = plan_attitude(craft, goal, {}, share, none, memory)};
     const AttitudePlan& plan = turn.plan;
     const double brake = plan.brake / craft.margin;
     if (!names_a_heading(goal) || !(brake > 0)) return turn;
@@ -2334,7 +2348,7 @@ TurnAhead plan_turn_ahead(Craft& craft, const Attitude& goal, double share) {
     craft.rate = craft.rate - spin;
     craft.to_body = conjugate(Quat::from_rotation_vector(normalized(spin) * angle)) * craft.to_body;
     craft.gyroscopic = cross(craft.rate, craft.inertia * craft.rate);
-    turn.plan = plan_attitude(craft, goal, share, none, memory);
+    turn.plan = plan_attitude(craft, goal, {}, share, none, memory);
     return turn;
 }
 
@@ -2476,6 +2490,7 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
 
     // The ship may have to turn to get where it should go.
     Attitude heading = command.attitude;
+    Bearing bearing{.toward = points_toward(heading)};
     Command now = command;  // differs only while passing through a point
     const Passage passage =
         plan_passage(craft, command.attitude, ship, now.translation, memory, result.memory);
@@ -2499,6 +2514,7 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
                                                           .toward = chase,
                                                           .max_rate = heading.max_rate});
                 result.memory.burn_direction = normalized(chase);
+                bearing.toward = chase;
             }
             const Vec3 middle = ship.body.center_of_mass;
             const Vec3 arm = now.translation.control_point.value_or(middle) - middle;
@@ -2512,6 +2528,11 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
                                                                 .max_rate = wish.max_rate,
                                                                 .tolerance = wish.tolerance});
             }
+            // Turning along with a station moves the points on the hull. That is no drift. After a
+            // new order what is remembered may be about another direction.
+            if (dot(memory.aim, normalized(bearing.toward)) > 0.9) {
+                now.attitude.target_rate = memory.aim_rate;
+            }
             burn = plan_burn(craft, now, ship, strongest, share, !names_a_heading(wish), memory,
                              result.memory);
             if (open && burn.on) {
@@ -2522,6 +2543,9 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
         }
         if (burn.on && !burn.waiting) {
             heading = burn.attitude;
+            // How fast it will be turning in the end only matters with a point on the hull to bring in.
+            bearing.followed = bearing.toward == Vec3{} || !now.translation.control_point;
+            if (bearing.followed) bearing.toward = heading.toward;
             share = burn.torque_share;
         } else if (heading.mode == AttitudeMode::Free && !(memory.burn_direction == Vec3{})) {
             // Do not leave the ship spinning from a turn it made on its own account.
@@ -2532,7 +2556,7 @@ ControlResult control(const Ship& ship, const BodyState& state, const Command& c
 
     // On the way somewhere, small jets have to make up for an engine that points aside.
     if (moving && !memory.translation_arrived) craft.straight = 0.005;
-    AttitudePlan attitude = plan_attitude(craft, heading, share, memory, result.memory);
+    AttitudePlan attitude = plan_attitude(craft, heading, bearing, share, memory, result.memory);
     TranslationPlan translation =
         passage.on
             ? steer_passage(craft, passage, attitude, result.memory)

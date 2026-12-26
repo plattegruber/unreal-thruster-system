@@ -322,6 +322,65 @@ TEST_CASE("automatic: a point on the hull gets there about as soon as the centre
     }
 }
 
+// A port on the rim of a station that turns about x, and the way out from there.
+struct Port {
+    TargetPoint target{};
+    Vec3 out{};
+};
+Port port_at(double time, double radius, double rate) {
+    const double turned = rate * time;
+    const Vec3 out{0, std::sin(turned), -std::cos(turned)};
+    const Vec3 along{0, std::cos(turned), std::sin(turned)};
+    return {{.position = out * radius,
+             .velocity = along * (radius * rate),
+             .acceleration = out * (-radius * rate * rate)},
+            out};
+}
+
+TEST_CASE("automatic: brings a port on its side to a station that turns slowly") {
+    const double rate = GENERATE(1.5_deg, 2.3_deg);
+    const int seed = GENERATE(101, 103, 108);
+    CAPTURE(rate / 1_deg, seed);
+    Random random(static_cast<unsigned>(seed));
+    const BodyState start{
+        .position = Vec3{0, 0, -15 - 10 * random.between(2, 6)} + random.direction() * 10,
+        .orientation = random.orientation()};
+    const auto goal = [&](double time, const BodyState&, const StepResult&) {
+        const Port port = port_at(time, 15, rate);
+        return Command{.attitude = Attitude::automatic(
+                           {.preferred = Attitude::point({.body_axis = {1, 0, 0},
+                                                          .toward = -port.out})}),
+                       .translation = Translation::go_to({.target = port.target,
+                                                          .control_point = Vec3{2, 0, 3}})};
+    };
+    const Run run = sim::run(make_tug(), start, goal, 1.0 / 30, 100);
+    CHECK(run.last.report.translation.arrived);
+    CHECK(run.last.report.attitude.arrived);
+    CHECK(late_distance(run) < 0.01);
+    CHECK(lost(run) == 0);
+}
+
+TEST_CASE("automatic: keeps a port on its bow at a turning station, leaning on its engine") {
+    // Without fore and aft jets the engine has to stay turned to the middle of the station.
+    const Ship ship = rocket(10'000, 20'000);
+    const double turn = estimate_turn_time(ship, {1, 0, 0}, pi);
+    const double rate = 0.1 * pi / turn;
+    const int seed = GENERATE(0, 1);
+    CAPTURE(seed);
+    Random random(static_cast<unsigned>(seed));
+    const BodyState start{.position = Vec3{0, 0, -20} + random.direction() * random.between(20, 60),
+                          .orientation = random.orientation()};
+    const auto goal = [&](double time, const BodyState&, const StepResult&) {
+        return Command{.attitude = Attitude::automatic(),
+                       .translation = Translation::go_to({.target = port_at(time, 10, rate).target,
+                                                          .control_point = Vec3{1, 0, 6}})};
+    };
+    const Run run = sim::run(ship, start, goal, 0.1, 15 * turn);
+    CHECK(run.last.report.translation.arrived);
+    CHECK(late_distance(run) < 0.05);
+    CHECK(lost(run) == 0);
+}
+
 TEST_CASE("automatic: brakes in time, also with an engine that cannot run gently") {
     const double least = GENERATE(0.1, 0.3, 0.5);
     const unsigned seed = GENERATE(3u, 7u);
