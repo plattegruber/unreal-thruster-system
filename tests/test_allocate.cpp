@@ -1,6 +1,7 @@
 // allocate() on small layouts whose answers can be worked out by hand.
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators_all.hpp>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
@@ -324,6 +325,46 @@ TEST_CASE("allocate: while one engine spools up the balance is kept") {
     for (int i = 1; i <= 5; ++i) {
         const Allocation a = allocate(ship, {.force = {0, 0, 200}}, memory, 0.1);
         check_thrusts(a, {10.0 * i, 10.0 * i});
+        memory = a.memory;
+    }
+}
+
+TEST_CASE("allocate: slow jets start a turn without help from the engines") {
+    // Running just one of the engines would turn the ship sooner, but push it as well.
+    Ship ship = make_ship(
+        {{.position = {-1, 0, -5}, .direction = {0, 0, 1}, .max_thrust = 1000},
+         {.position = {1, 0, -5}, .direction = {0, 0, 1}, .max_thrust = 1000},
+         {.position = {0, 0, 5}, .direction = {1, 0, 0}, .max_thrust = 10, .max_throttle_rate = 1},
+         {.position = {0, 0, -5}, .direction = {-1, 0, 0}, .max_thrust = 10,
+          .max_throttle_rate = 2}});
+    ship.settings.priority = GENERATE(Priority::TorqueFirst, Priority::Balanced);
+    Memory memory;
+    for (int i = 1; i <= 10; ++i) {
+        const Allocation a = allocate(ship, {.torque = {0, 100, 0}}, memory, 0.1);
+        CAPTURE(i);
+        check_thrusts(a, {0, 0, 1.0 * i, 1.0 * i});
+        CHECK(a.status == (i < 10 ? Status::Saturated : Status::Ok));
+        memory = a.memory;
+    }
+    // Once the jets are at their caps, torque first does take an engine.
+    const Allocation more = allocate(ship, {.torque = {0, 600, 0}}, memory, 0.1);
+    const double expected = ship.settings.priority == Priority::TorqueFirst ? 500 : 0;
+    check_thrusts(more, {expected, 0, 10, 10});
+}
+
+TEST_CASE("allocate: an engine off centre waits for slow jets to balance it") {
+    Ship ship = make_ship(
+        {{.position = {1, 0, -5}, .direction = {0, 0, 1}, .max_thrust = 1000},
+         {.position = {0, 0, 5}, .direction = {1, 0, 0}, .max_thrust = 10, .max_throttle_rate = 1},
+         {.position = {0, 0, -5}, .direction = {-1, 0, 0}, .max_thrust = 10,
+          .max_throttle_rate = 1}});
+    ship.settings.priority =
+        GENERATE(Priority::TorqueFirst, Priority::ForceFirst, Priority::Balanced);
+    Memory memory;
+    for (int i = 1; i <= 10; ++i) {
+        const Allocation a = allocate(ship, {.force = {0, 0, 100}}, memory, 0.1);
+        CAPTURE(i);
+        check_thrusts(a, {10.0 * i, 1.0 * i, 1.0 * i});
         memory = a.memory;
     }
 }

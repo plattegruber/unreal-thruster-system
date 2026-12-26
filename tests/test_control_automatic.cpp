@@ -400,6 +400,30 @@ TEST_CASE("automatic: brakes in time, also with an engine that cannot run gently
     CHECK(run.last.report.translation.arrived);
 }
 
+TEST_CASE("automatic: slow steering jets do not leave the ship turning round for ever") {
+    // Only the engines push along the ship. If they helped the jets with the last turn, that would
+    // leave a speed which takes another two turns to lose.
+    Ship ship = rocket(10'000, 10'000);
+    ship.thrusters[0].position.x = -1;
+    Thruster twin = ship.thrusters[0];
+    twin.position.x = 1;
+    ship.thrusters.push_back(twin);
+    slow_throttles(ship, GENERATE(1.0, 3.0));
+    const double turn = estimate_turn_time(ship, {1, 0, 0}, pi);
+    const int seed = GENERATE(0, 1, 2);
+    CAPTURE(seed, ship.thrusters[0].max_throttle_rate);
+    Random random(static_cast<unsigned>(seed));
+    const Vec3 heading = random.direction();
+    const Command stop{.attitude = Attitude::automatic({.preferred = Attitude::point(
+                                                            {.body_axis = nose, .toward = heading})}),
+                       .translation = Translation::velocity({})};
+    const BodyState start{.orientation = random.orientation(), .velocity = random.vector(5, 20)};
+    const Run run = sim::run(ship, start, always(stop), tick, 4.5 * turn);
+    CHECK(run.last.report.translation.arrived);
+    CHECK(run.last.report.attitude.arrived);
+    CHECK(lost(run) == 0);
+}
+
 TEST_CASE("automatic: the main engine fails on the way") {
     const double when = GENERATE(3.0, 20.0);
     sim::Options options;

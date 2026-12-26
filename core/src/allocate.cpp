@@ -250,6 +250,39 @@ Vec6 closest_in_order(Job& job, Bounds& bounds, std::size_t first, Solution& sol
     return wrench_of(job, solution.x);
 }
 
+// The same towards `goal`, which the ship can reach once the thrusters have had time. The
+// important half comes as close as it can this tick without pushing the other half off its way from
+// zero to the goal. Otherwise main engines would help slow jets to start a turn, and leave the ship
+// with a speed that it may only be able to lose by turning round.
+Vec6 step_in_order(Job& job, const Bounds& bounds, const Vec6& goal, std::size_t first,
+                   Solution& solution) {
+    const std::size_t count = job.layout.count, other = 3 - first;
+    ClosestProblem p = make_closest(job, bounds);
+    p.target = {};
+    p.first = other;
+    p.last = other + 3;
+    p.count = count + 1;  // the last one is how far along that way, the other way round
+    for (std::size_t r = p.first; r < p.last; ++r) p.column[count][r] = -goal[r];
+    p.lower[count] = 0;
+    p.upper[count] = 1;
+    ClosestResult result;
+    result.x = p.lower;
+    run(job, p, result);
+
+    p.target = job.wanted;
+    p.first = first;
+    p.last = first + 3;
+    p.hold_others = true;
+    run(job, p, result);
+
+    p.first = other;
+    p.last = other + 3;
+    p.count = count;
+    run(job, p, result);
+    take(result, count, solution);
+    return wrench_of(job, solution.x);
+}
+
 // The largest common share of the request, after setting aside the part of it that this
 // layout could not produce at any thrust.
 Vec6 closest_in_proportion(Job& job, const Bounds& bounds, Solution& solution) {
@@ -460,24 +493,20 @@ void solve_within(Job& job, Bounds bounds, bool guess_set, Solution& solution) {
     Vec6 target = job.reachable;
     const bool possible = job.lost <= 1e-6 * std::sqrt(dot6(job.wanted, job.wanted));
     if (!possible || !reach(job, bounds, target, guess_set, solution)) {
-        switch (job.settings.priority) {
-            case Priority::TorqueFirst:
-                target = closest_in_order(job, bounds, torque_rows, solution);
-                break;
-            case Priority::ForceFirst:
-                target = closest_in_order(job, bounds, force_rows, solution);
-                break;
-            case Priority::Balanced: {
-                Bounds in_time = bounds;
-                for (std::size_t i = 0; i < job.layout.count; ++i) {
-                    if (!job.slow[i] || !(bounds.upper[i] > 0)) continue;
-                    in_time.lower[i] = 0;
-                    in_time.upper[i] = job.weight[i];
-                }
-                target = closest_in_proportion(job, in_time, solution);
-                if (job.any_slow) target = step_towards(job, bounds, target, solution);
-                break;
-            }
+        Bounds in_time = bounds;
+        for (std::size_t i = 0; i < job.layout.count; ++i) {
+            if (!job.slow[i] || !(bounds.upper[i] > 0)) continue;
+            in_time.lower[i] = 0;
+            in_time.upper[i] = job.weight[i];
+        }
+        if (job.settings.priority == Priority::Balanced) {
+            target = closest_in_proportion(job, in_time, solution);
+            if (job.any_slow) target = step_towards(job, bounds, target, solution);
+        } else {
+            const std::size_t first =
+                job.settings.priority == Priority::TorqueFirst ? torque_rows : force_rows;
+            target = closest_in_order(job, in_time, first, solution);
+            if (job.any_slow) target = step_in_order(job, bounds, target, first, solution);
         }
         // Now the target is attainable, so this only tidies up which thrusters do it.
         Solution refined;

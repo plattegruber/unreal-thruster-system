@@ -306,6 +306,9 @@ There is little to tune, and the defaults are meant to be left alone at first.
 - `TorqueFirst` and `ForceFirst` are strict: the important half gets as close as physics
   allows, whatever that costs the other half. A lone engine 1 mm off centre with nothing to
   balance it stays off under `TorqueFirst`. Use `Balanced`, or fix the layout.
+  What is only a matter of time does not count as a limit: while slow throttles build up, the
+  important half waits for them rather than push the other half off course. So a main engine never
+  helps slow jets to start a turn.
 - `min_thrust` turns allocation into a puzzle with no quick exact answer. The library finds
   a good choice of thrusters, not always the best, and sticks to it until another is clearly
   better. `priority` counts here too: with `ForceFirst` one of two engines may light although that
