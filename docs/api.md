@@ -198,8 +198,8 @@ There is little to tune, and the defaults are meant to be left alone at first.
   speeding up. A ship that is up to speed coasts in the attitude you prefer until it is time to
   turn round and brake. If it is going to miss the point, it turns aside first to put that right. It takes the
   attitude you prefer when it is done, which may be right beside the target. If the hull is long, go
-  to a point more than its length away first, and fly the last stretch with a fixed attitude. The
-  small thrusters steer meanwhile.
+  to a point more than its length away first, and fly the last stretch with a fixed attitude:
+  sideways, if no jets push fore and aft. The small thrusters steer meanwhile.
 - **With automatic and a `control_point`**, turning moves the point, so the ship settles for the
   attitude to end in when it first turns to burn, and flies its centre of mass to where that puts it.
   With `Attitude::point` it may roll at the end to get there. With `hold` or `free` it ends in about the
