@@ -79,6 +79,14 @@ What remains:
   At a velocity order it leaves up to what one tick at its minimum does, unless jets can push fore and
   aft. The ship then takes up its heading all the same, but only says `arrived` if that is within the
   tolerance.
+- **A port on the bow, a main engine with a minimum thrust, and no jets that push fore and aft:** the
+  bow may swing past the place for the port. The engine cannot take off the last of the speed, so the
+  ship sometimes turns once more to put that right, and its bow swings round with it. In 30 stops
+  of ships of 20 m to 30 km with a minimum of 30 %, it swung about 0.8 hull lengths past in 2, while
+  the centre of mass never passed its place. Without a minimum none did. The best cure is four small
+  throttled jets fore and aft. With 1 % of the engine's thrust each, none of 12 swung past.
+  Otherwise stop more than a hull length to the side, in the docking attitude, and order the last
+  stretch sideways with that attitude as a fixed goal. That worked in 22 of 22 tries.
 - **Thrusters with a minimum thrust and `Priority::Balanced`:** picking which ones to run is a good
   guess. For 1 of 400 random requests to the tug it picked none, although some could have helped.
 - **On/off main engine:** too coarse to stop with. About a quarter of our test flights failed, and
@@ -167,6 +175,8 @@ minimum thrust, on/off pulsing and swivelling, so it can be too kind to ships th
   there. Fly to a point more than a hull length out first. When the ship is there and has the docking
   attitude, order the last stretch with that attitude as a fixed goal, without automatic. In
   the same test nothing was left to turn near the station, and the trip took 40 % longer.
+  Without jets that push fore and aft, make that last stretch sideways. Along its hull such a ship
+  cannot brake without turning, so with a fixed attitude it never arrives.
 - **`go_to` and `hold_station` keep the centre of mass in place, and cargo moves that.** A 100 m
   ship that loaded half its own mass aft slid along by 12 m, a 30 km one by 3.5 km. Give `go_to` a
   `control_point` fixed to the hull, such as its port, and the hull stays put. In the plugin use
